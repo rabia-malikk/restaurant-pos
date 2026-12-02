@@ -47,7 +47,7 @@ export default function MenuGrid() {
         ))}
       </Tabs>
 
-      <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: 'repeat(auto-fill, minmax(190px, 1fr))' }}>
+      <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', sm: 'repeat(auto-fill, minmax(180px, 1fr))' } }}>
         {items.map((item) => {
           const qty = cart.filter((line) => line.menu_item_id === item.id).length;
           return (

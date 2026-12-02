@@ -260,7 +260,7 @@ export default function PosPage() {
   }, [cart]);
 
   return (
-    <Box sx={{ position: 'relative', height: { md: '100%' }, minHeight: 360 }}>
+    <Box sx={{ position: 'relative', height: { xs: 'auto', md: '100%' }, minHeight: { xs: 0, md: 360 } }}>
       <fieldset
         disabled={!shiftActive}
         aria-disabled={!shiftActive}
@@ -276,14 +276,15 @@ export default function PosPage() {
       >
         <Box
           sx={{
-            height: { md: '100%' },
+            height: { xs: 'auto', md: '100%' },
             display: 'grid',
             gridTemplateColumns: { xs: '1fr', md: '280px 1fr 340px', lg: '300px 1fr 380px' },
+            gridTemplateRows: { xs: 'auto', md: '1fr' },
             bgcolor: 'divider',
             gap: '1px',
           }}
         >
-          <Box sx={{ ...panelSx, overflow: 'hidden', maxHeight: { xs: 360, md: 'none' } }}>
+          <Box sx={{ ...panelSx, overflow: { xs: 'visible', md: 'hidden' }, maxHeight: { xs: 'none', md: 'none' }, minHeight: { xs: 220, md: 0 } }}>
             <DraftsPanel
               orders={openOrders}
               loading={isLoading}
@@ -296,7 +297,7 @@ export default function PosPage() {
             />
           </Box>
 
-          <Box sx={{ ...panelSx, bgcolor: 'background.default' }}>
+          <Box sx={{ ...panelSx, bgcolor: 'background.default', minHeight: { xs: 300, md: 0 } }}>
             {order ? (
               <Box sx={{ p: 2, display: 'flex', flexDirection: 'column', gap: 2 }}>
                 <Box>
@@ -327,7 +328,7 @@ export default function PosPage() {
             )}
           </Box>
 
-          <Box sx={{ ...panelSx, overflow: 'hidden', maxHeight: { xs: 560, md: 'none' } }}>
+          <Box sx={{ ...panelSx, overflow: { xs: 'visible', md: 'hidden' }, maxHeight: { xs: 'none', md: 'none' }, minHeight: { xs: 300, md: 0 } }}>
             <OrderSummary
               saving={saveMutation.isPending || cancelMutation.isPending || removeSavedItemMutation.isPending}
               onSave={handleSave}

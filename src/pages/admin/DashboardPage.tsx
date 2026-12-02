@@ -109,7 +109,7 @@ export default function DashboardPage() {
 
       {data && (
         <Box sx={{ display: 'grid', gap: 2 }}>
-          <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr 1fr', md: 'repeat(4, 1fr)' } }}>
+          <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr', md: 'repeat(4, 1fr)' } }}>
             <StatCard
               label="Sales"
               value={formatMoney(data.totals.sales)}

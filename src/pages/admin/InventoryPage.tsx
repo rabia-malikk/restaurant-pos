@@ -207,7 +207,7 @@ export default function InventoryPage() {
         <Box
           component="form"
           onSubmit={handleSavePlan}
-          sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 2, mb: 1 }}
+          sx={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 2, mb: 1 }}
         >
           <Box>
             <Typography variant="h6">Tentative production plan</Typography>

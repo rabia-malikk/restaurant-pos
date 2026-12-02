@@ -26,7 +26,7 @@ export default function DraftsPanel({ orders, loading, activeId, isAdmin, busy, 
   }, []);
 
   return (
-    <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
+    <Box sx={{ display: 'flex', flexDirection: 'column', height: { xs: 'auto', md: '100%' }, maxHeight: { xs: 360, md: 'none' }, minHeight: 0 }}>
       <Box sx={{ p: 2, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
         <Typography variant="h6">{isAdmin ? 'All open orders' : 'My open orders'}</Typography>
         <Button

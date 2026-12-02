@@ -144,7 +144,7 @@ export default function OrdersPage() {
       <Typography variant="h5" gutterBottom>
         {isAdmin ? 'All orders' : 'My orders'}
       </Typography>
-      <Box sx={{ height: 'calc(100vh - 190px)', minHeight: 360, bgcolor: 'background.paper' }}>
+      <Box sx={{ height: { xs: 'calc(100dvh - 220px)', md: 'calc(100vh - 190px)' }, minHeight: 360, maxWidth: '100%', bgcolor: 'background.paper' }}>
         <DataGrid
           rows={data}
           columns={columns}

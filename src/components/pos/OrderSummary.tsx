@@ -70,7 +70,7 @@ export default function OrderSummary({
   const prepMinutes = cartPrepMinutes(cart, menuItems);
 
   return (
-    <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
+    <Box sx={{ display: 'flex', flexDirection: 'column', height: { xs: 'auto', md: '100%' }, minHeight: 0 }}>
       <Box sx={{ p: 2, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
         <Box>
           <Typography variant="h6">Order summary</Typography>

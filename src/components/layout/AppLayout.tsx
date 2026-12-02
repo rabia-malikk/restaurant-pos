@@ -1,6 +1,7 @@
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
-import { Alert, AppBar, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Toolbar, Typography } from '@mui/material';
+import { Alert, AppBar, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, Menu, MenuItem, Toolbar, Typography, useMediaQuery, useTheme } from '@mui/material';
 import LogoutIcon from '@mui/icons-material/Logout';
+import MenuIcon from '@mui/icons-material/Menu';
 import PeopleAltIcon from '@mui/icons-material/PeopleAlt';
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -18,6 +19,8 @@ const navButtonSx = {
 } as const;
 
 export default function AppLayout() {
+  const theme = useTheme();
+  const isMobile = useMediaQuery(theme.breakpoints.down('md'));
   const user = useAuthStore((s) => s.user);
   const logout = useAuthStore((s) => s.logout);
   const navigate = useNavigate();
@@ -25,6 +28,7 @@ export default function AppLayout() {
   const queryClient = useQueryClient();
   useSocket();
   const [startDialogOpen, setStartDialogOpen] = useState(false);
+  const [navAnchor, setNavAnchor] = useState<HTMLElement | null>(null);
   const [now, setNow] = useState(Date.now());
   const shiftQueryKey = ['shifts', 'me', user?.id] as const;
   const shiftQuery = useQuery({
@@ -86,19 +90,20 @@ export default function AppLayout() {
   if (!user) return null;
 
   return (
-    <Box sx={{ height: '100vh', display: 'flex', flexDirection: 'column' }}>
+    <Box sx={{ height: '100dvh', minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
       <AppBar position="static" color="primary" elevation={0}>
-        <Toolbar sx={{ gap: 1 }}>
+        <Toolbar sx={{ gap: 1, px: { xs: 1, sm: 2 }, py: { xs: 0.5, sm: 0 }, minHeight: { xs: 56, sm: 64 }, flexWrap: 'wrap' }}>
           <Box
             component="img"
             src="/hawt.png"
             alt="Restaurant logo"
-            sx={{ width: 42, height: 42, objectFit: 'contain', mr: 0.5 }}
+            sx={{ width: { xs: 36, sm: 42 }, height: { xs: 36, sm: 42 }, objectFit: 'contain', mr: { xs: 0, sm: 0.5 }, flexShrink: 0 }}
           />
-          <Typography variant="h6" component="div" sx={{ mr: 2 }}>
+          <Typography variant="h6" component="div" sx={{ mr: 2, display: { xs: 'none', lg: 'block' } }}>
             Serving Heat. Powering Business.
           </Typography>
 
+          <Box sx={{ flex: 1, display: { xs: 'none', md: 'flex' }, overflowX: 'auto', gap: 0.25, '&::-webkit-scrollbar': { display: 'none' } }}>
           <Button component={NavLink} to="/pos" sx={navButtonSx}>
             POS
           </Button>
@@ -142,11 +147,49 @@ export default function AppLayout() {
               )}
             </>
           )}
+          </Box>
 
-          <Box sx={{ flex: 1 }} />
+          <IconButton
+            color="inherit"
+            aria-label="Open navigation menu"
+            aria-controls={navAnchor ? 'mobile-navigation-menu' : undefined}
+            aria-haspopup="true"
+            aria-expanded={navAnchor ? 'true' : undefined}
+            onClick={(event) => setNavAnchor(event.currentTarget)}
+            sx={{ display: { xs: 'inline-flex', md: 'none' }, ml: 'auto' }}
+          >
+            <MenuIcon />
+          </IconButton>
+          <Menu
+            id="mobile-navigation-menu"
+            anchorEl={navAnchor}
+            open={Boolean(navAnchor)}
+            onClose={() => setNavAnchor(null)}
+            slotProps={{ list: { 'aria-label': 'Main navigation' } }}
+          >
+            <MenuItem component={NavLink} to="/pos" onClick={() => setNavAnchor(null)}>POS</MenuItem>
+            {user.role === 'admin' ? (
+              <>
+                <MenuItem component={NavLink} to="/admin" onClick={() => setNavAnchor(null)}>Dashboard</MenuItem>
+                <MenuItem component={NavLink} to="/admin/orders" onClick={() => setNavAnchor(null)}>Orders</MenuItem>
+                <MenuItem component={NavLink} to="/admin/menu" onClick={() => setNavAnchor(null)}>Menu</MenuItem>
+                <MenuItem component={NavLink} to="/admin/inventory" onClick={() => setNavAnchor(null)}>Inventory</MenuItem>
+                <MenuItem component={NavLink} to="/admin/kitchen" onClick={() => setNavAnchor(null)}>Kitchen</MenuItem>
+                <MenuItem component={NavLink} to="/admin/users" onClick={() => setNavAnchor(null)}>Users</MenuItem>
+              </>
+            ) : (
+              <>
+                {user.features.includes('orders') && <MenuItem component={NavLink} to="/admin/orders" onClick={() => setNavAnchor(null)}>Orders</MenuItem>}
+                {user.features.includes('menu') && <MenuItem component={NavLink} to="/admin/menu" onClick={() => setNavAnchor(null)}>Menu</MenuItem>}
+                {user.features.includes('kitchen') && <MenuItem component={NavLink} to="/admin/kitchen" onClick={() => setNavAnchor(null)}>Kitchen</MenuItem>}
+              </>
+            )}
+          </Menu>
+
           <Chip
             label={`${user.name} (${user.role === 'admin' ? 'Admin' : 'Staff'})`}
-            sx={{ bgcolor: 'rgba(255,255,255,0.16)', color: 'inherit' }}
+            size={isMobile ? 'small' : 'medium'}
+            sx={{ display: { xs: 'none', sm: 'flex' }, maxWidth: 180, bgcolor: 'rgba(255,255,255,0.16)', color: 'inherit', '& .MuiChip-label': { overflow: 'hidden', textOverflow: 'ellipsis' } }}
           />
           {activeShift && (
             <Chip
@@ -159,6 +202,7 @@ export default function AppLayout() {
           <Button
             color="inherit"
             variant="outlined"
+            size={isMobile ? 'small' : 'medium'}
             disabled={shiftQuery.isLoading || startShiftMutation.isPending || endShiftMutation.isPending}
             onClick={() => {
               if (!activeShift) {
@@ -171,10 +215,10 @@ export default function AppLayout() {
               endShiftMutation.mutate();
             }}
           >
-            {activeShift ? 'End shift' : 'Start shift'}
+            {activeShift ? (isMobile ? 'End' : 'End shift') : (isMobile ? 'Start' : 'Start shift')}
           </Button>
-          <Button color="inherit" startIcon={<LogoutIcon />} onClick={handleLogout}>
-            Sign out
+          <Button color="inherit" size={isMobile ? 'small' : 'medium'} startIcon={<LogoutIcon />} onClick={handleLogout} sx={{ minWidth: { xs: 40, sm: 'auto' } }}>
+            <Box component="span" sx={{ display: { xs: 'none', sm: 'inline' } }}>Sign out</Box>
           </Button>
         </Toolbar>
       </AppBar>

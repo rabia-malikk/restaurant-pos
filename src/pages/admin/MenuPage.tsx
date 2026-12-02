@@ -263,7 +263,7 @@ export default function MenuPage() {
     <Box sx={{ p: { xs: 2, md: 3 }, maxWidth: 1100, mx: 'auto', display: 'grid', gap: 3 }}>
       <Typography variant="h5">Menu &amp; categories</Typography>
       <Paper ref={categorySectionRef} variant="outlined">
-        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 2, p: 2 }}>
+        <Box sx={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 2, p: 2 }}>
           <Box>
             <Typography variant="h6">Categories</Typography>
             <Typography variant="body2" color="text.secondary">
@@ -337,7 +337,7 @@ export default function MenuPage() {
         </TableContainer>}
       </Paper>
 
-      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 2 }}>
+      <Box sx={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 2 }}>
         <Typography variant="h6">Menu items</Typography>
         <Button variant="contained" startIcon={<AddIcon />} onClick={openAddDialog} disabled={activeCategoryCount === 0}>
           Add item
