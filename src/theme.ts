@@ -20,9 +20,65 @@ export const theme = createTheme({
     button: { textTransform: 'none', fontWeight: 600 },
   },
   components: {
+    MuiCssBaseline: {
+      styleOverrides: {
+        'html, body, #root': {
+          width: '100%',
+          minWidth: 0,
+          minHeight: '100%',
+        },
+        body: {
+          overflowX: 'hidden',
+          WebkitTapHighlightColor: 'transparent',
+        },
+        '*': {
+          boxSizing: 'border-box',
+        },
+        'img, svg': {
+          maxWidth: '100%',
+        },
+        '@media (max-width: 600px)': {
+          'button, input, select, textarea': {
+            fontSize: '16px',
+          },
+        },
+      },
+    },
     MuiButton: {
       defaultProps: { disableElevation: true },
       styleOverrides: { root: { minHeight: 40 }, sizeLarge: { minHeight: 48 } },
+    },
+    MuiTableContainer: {
+      styleOverrides: {
+        root: {
+          maxWidth: '100%',
+          overflowX: 'auto',
+          WebkitOverflowScrolling: 'touch',
+        },
+      },
+    },
+    MuiTable: {
+      styleOverrides: {
+        root: {
+          '@media (max-width: 600px)': {
+            minWidth: 600,
+          },
+        },
+      },
+    },
+    MuiDialog: {
+      styleOverrides: {
+        paper: {
+          maxWidth: 'calc(100vw - 24px)',
+        },
+      },
+    },
+    MuiDialogActions: {
+      styleOverrides: {
+        root: {
+          flexWrap: 'wrap',
+        },
+      },
     },
     MuiToggleButton: {
       styleOverrides: { root: { textTransform: 'none', fontWeight: 600, minHeight: 44 } },

@@ -97,7 +97,7 @@ export default function LoginPage() {
         </Typography>
       </Box>
 
-      <Box sx={{ display: 'grid', placeItems: 'center', p: 3 }}>
+      <Box sx={{ display: 'grid', placeItems: 'center', p: { xs: 2, sm: 3 } }}>
         <Box component="form" onSubmit={handleSubmit(onSubmit)} noValidate sx={{ width: '100%', maxWidth: 360 }}>
           <Box
             component="img"
