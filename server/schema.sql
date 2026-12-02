@@ -146,6 +146,21 @@ CREATE TABLE IF NOT EXISTS order_counters (
   last_no      INT UNSIGNED NOT NULL
 ) ENGINE=InnoDB;
 
+CREATE TABLE IF NOT EXISTS mst_shifts (
+  id              BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  user_id         BIGINT UNSIGNED NOT NULL,
+  business_date   DATE NOT NULL,
+  started_at      DATETIME NOT NULL,
+  ended_at        DATETIME NULL,
+  ended_by        BIGINT UNSIGNED NULL,
+  end_reason      ENUM('user', 'admin', 'auto') NULL,
+  created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  KEY idx_shifts_user_active (user_id, ended_at),
+  KEY idx_shifts_business_date (business_date, ended_at),
+  CONSTRAINT fk_shifts_user FOREIGN KEY (user_id) REFERENCES users(id),
+  CONSTRAINT fk_shifts_ended_by FOREIGN KEY (ended_by) REFERENCES users(id)
+) ENGINE=InnoDB;
+
 CREATE TABLE IF NOT EXISTS orders (
   id               BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
   order_no         VARCHAR(20) NOT NULL,
@@ -167,9 +182,12 @@ CREATE TABLE IF NOT EXISTS orders (
   tax              DECIMAL(12,2) NOT NULL DEFAULT 0,
   delivery_fee     DECIMAL(12,2) NOT NULL DEFAULT 0,
   total            DECIMAL(12,2) NOT NULL DEFAULT 0,
+  created_shift_id BIGINT UNSIGNED NULL,
+  checkout_shift_id BIGINT UNSIGNED NULL,
   checked_out_by   BIGINT UNSIGNED NULL,
   checked_out_at   DATETIME NULL,
   cancelled_by     BIGINT UNSIGNED NULL,
+  cancellation_reason VARCHAR(500) NULL,
   cancelled_at     DATETIME NULL,
   created_at       DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at       DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -178,11 +196,15 @@ CREATE TABLE IF NOT EXISTS orders (
   KEY idx_orders_creator_status (created_by, status),
   KEY idx_orders_lock_expiry (locked_by, lock_expires_at),
   KEY idx_orders_checkout_date (status, checked_out_at),
+  KEY idx_orders_created_shift (created_shift_id),
+  KEY idx_orders_checkout_shift (checkout_shift_id),
   KEY idx_orders_cancelled_at (status, cancelled_at),
   CONSTRAINT fk_orders_created_by FOREIGN KEY (created_by) REFERENCES users(id),
   CONSTRAINT fk_orders_locked_by FOREIGN KEY (locked_by) REFERENCES users(id),
   CONSTRAINT fk_orders_checked_out_by FOREIGN KEY (checked_out_by) REFERENCES users(id),
-  CONSTRAINT fk_orders_cancelled_by FOREIGN KEY (cancelled_by) REFERENCES users(id)
+  CONSTRAINT fk_orders_cancelled_by FOREIGN KEY (cancelled_by) REFERENCES users(id),
+  CONSTRAINT fk_orders_created_shift FOREIGN KEY (created_shift_id) REFERENCES mst_shifts(id),
+  CONSTRAINT fk_orders_checkout_shift FOREIGN KEY (checkout_shift_id) REFERENCES mst_shifts(id)
 ) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS order_rounds (
