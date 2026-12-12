@@ -30,7 +30,7 @@ export default function PaymentDialog({ open, total, loading, onClose, onConfirm
   return (
     <Dialog open={open} onClose={loading ? undefined : onClose} fullWidth maxWidth="xs">
       <DialogTitle>Checkout</DialogTitle>
-      <DialogContent>
+      <DialogContent sx={{ display: 'grid', gap: 2 }}>
         <Typography variant="h4" sx={{ fontWeight: 700, mb: 2 }}>
           {formatMoney(total)}
         </Typography>

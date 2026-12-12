@@ -32,6 +32,8 @@ import {
   Checkbox,
   Tooltip,
   Typography,
+  useMediaQuery,
+  useTheme,
 } from '@mui/material';
 import { usersApi } from '@/api/users';
 import { useNotify } from '@/context/NotifyContext';
@@ -45,6 +47,8 @@ type SaveUserVariables =
 
 export default function UsersPage() {
   const currentUser = useAuthStore((state) => state.user);
+  const theme = useTheme();
+  const compact = useMediaQuery(theme.breakpoints.down('md'));
   const notify = useNotify();
   const queryClient = useQueryClient();
   const users = useQuery({ queryKey: ['users'], queryFn: usersApi.list });
@@ -58,6 +62,7 @@ export default function UsersPage() {
   const [role, setRole] = useState<Role>('staff');
   const [features, setFeatures] = useState<UserFeature[]>([]);
   const [isActive, setIsActive] = useState(true);
+  const [inventoryNotifications, setInventoryNotifications] = useState(false);
 
   const refreshUsers = () => {
     queryClient.invalidateQueries({ queryKey: ['users'] });
@@ -100,6 +105,7 @@ export default function UsersPage() {
     setRole('staff');
     setFeatures([]);
     setIsActive(true);
+    setInventoryNotifications(false);
   };
 
   const openCreateDialog = () => {
@@ -115,6 +121,7 @@ export default function UsersPage() {
     setRole(user.role);
     setFeatures(user.features);
     setIsActive(user.is_active);
+    setInventoryNotifications(user.inventory_notifications);
     setDialogOpen(true);
   };
 
@@ -131,6 +138,7 @@ export default function UsersPage() {
       username: username.trim(),
       role,
       is_active: isActive,
+      inventory_notifications: inventoryNotifications,
       features: role === 'staff' ? features : [],
     };
     if (!fields.name || !fields.username) {
@@ -205,42 +213,31 @@ export default function UsersPage() {
           The allowed number of active {role} users has been reached. Choose another role or increase the limit in the database.
         </Alert>
       )}
-      <TableContainer component={Paper} variant="outlined">
-        <Table size="small">
-          <TableHead>
-            <TableRow>
-              <TableCell>Name</TableCell>
-              <TableCell>Username</TableCell>
-              <TableCell>Role</TableCell>
-              <TableCell>Status</TableCell>
-              <TableCell align="right">Actions</TableCell>
-            </TableRow>
-          </TableHead>
-          <TableBody>
-            {users.data.map((user) => {
-              const isCurrentUser = user.id === currentUser?.id;
-              return (
-                <TableRow key={user.id} hover>
-                  <TableCell>{user.name}</TableCell>
-                  <TableCell>{user.username}</TableCell>
-                  <TableCell>{user.role === 'admin' ? 'Admin' : 'Staff'}</TableCell>
-                  <TableCell>
-                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                      <Chip
-                        size="small"
-                        label={user.is_active ? 'Active' : 'Disabled'}
-                        color={user.is_active ? 'success' : 'default'}
-                      />
-                      <Switch
-                        size="small"
-                        checked={user.is_active}
-                        disabled={isCurrentUser || setUserActive.isPending}
-                        onChange={(_, checked) => setUserActive.mutate({ id: user.id, is_active: checked })}
-                        inputProps={{ 'aria-label': `Set ${user.name} ${user.is_active ? 'inactive' : 'active'}` }}
-                      />
-                    </Box>
-                  </TableCell>
-                  <TableCell align="right">
+      {compact ? (
+        <Box sx={{ display: 'grid', gap: 1.5 }}>
+          {users.data.map((user) => {
+            const isCurrentUser = user.id === currentUser?.id;
+            return (
+              <Paper key={user.id} variant="outlined" sx={{ p: 1.5, display: 'grid', gap: 1 }}>
+                <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 1 }}>
+                  <Box sx={{ minWidth: 0 }}>
+                    <Typography fontWeight={700} sx={{ overflowWrap: 'anywhere' }}>{user.name}</Typography>
+                    <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>{user.username}</Typography>
+                  </Box>
+                  <Chip size="small" label={user.role === 'admin' ? 'Admin' : 'Staff'} />
+                </Box>
+                <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                    <Chip size="small" label={user.is_active ? 'Active' : 'Disabled'} color={user.is_active ? 'success' : 'default'} />
+                    <Switch
+                      size="small"
+                      checked={user.is_active}
+                      disabled={isCurrentUser || setUserActive.isPending}
+                      onChange={(_, checked) => setUserActive.mutate({ id: user.id, is_active: checked })}
+                      inputProps={{ 'aria-label': `Set ${user.name} ${user.is_active ? 'inactive' : 'active'}` }}
+                    />
+                  </Box>
+                  <Box>
                     <IconButton aria-label={`Edit ${user.name}`} onClick={() => openEditDialog(user)}>
                       <EditIcon />
                     </IconButton>
@@ -256,13 +253,72 @@ export default function UsersPage() {
                         </IconButton>
                       </span>
                     </Tooltip>
-                  </TableCell>
-                </TableRow>
-              );
-            })}
-          </TableBody>
-        </Table>
-      </TableContainer>
+                  </Box>
+                </Box>
+              </Paper>
+            );
+          })}
+        </Box>
+      ) : (
+        <TableContainer component={Paper} variant="outlined">
+          <Table size="small">
+            <TableHead>
+              <TableRow>
+                <TableCell>Name</TableCell>
+                <TableCell>Username</TableCell>
+                <TableCell>Role</TableCell>
+                <TableCell>Status</TableCell>
+                <TableCell align="right">Actions</TableCell>
+              </TableRow>
+            </TableHead>
+            <TableBody>
+              {users.data.map((user) => {
+                const isCurrentUser = user.id === currentUser?.id;
+                return (
+                  <TableRow key={user.id} hover>
+                    <TableCell>{user.name}</TableCell>
+                    <TableCell>{user.username}</TableCell>
+                    <TableCell>{user.role === 'admin' ? 'Admin' : 'Staff'}</TableCell>
+                    <TableCell>
+                      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                        <Chip
+                          size="small"
+                          label={user.is_active ? 'Active' : 'Disabled'}
+                          color={user.is_active ? 'success' : 'default'}
+                        />
+                        <Switch
+                          size="small"
+                          checked={user.is_active}
+                          disabled={isCurrentUser || setUserActive.isPending}
+                          onChange={(_, checked) => setUserActive.mutate({ id: user.id, is_active: checked })}
+                          inputProps={{ 'aria-label': `Set ${user.name} ${user.is_active ? 'inactive' : 'active'}` }}
+                        />
+                      </Box>
+                    </TableCell>
+                    <TableCell align="right">
+                      <IconButton aria-label={`Edit ${user.name}`} onClick={() => openEditDialog(user)}>
+                        <EditIcon />
+                      </IconButton>
+                      <Tooltip title={isCurrentUser ? 'You cannot delete your own account.' : 'Delete user'}>
+                        <span>
+                          <IconButton
+                            aria-label={`Delete ${user.name}`}
+                            color="error"
+                            disabled={isCurrentUser}
+                            onClick={() => setDeletingUser(user)}
+                          >
+                            <DeleteIcon />
+                          </IconButton>
+                        </span>
+                      </Tooltip>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        </TableContainer>
+      )}
 
       <Dialog open={dialogOpen} onClose={closeDialog} fullWidth maxWidth="sm">
         <Box component="form" onSubmit={handleSave}>
@@ -345,6 +401,18 @@ export default function UsersPage() {
               }
               label="Active"
             />
+            <FormControlLabel
+              control={
+                <Switch
+                  checked={inventoryNotifications}
+                  onChange={(_, checked) => setInventoryNotifications(checked)}
+                />
+              }
+              label="Enable inventory notifications"
+            />
+            <Typography variant="caption" color="text.secondary">
+              Admins always receive low-stock alerts. This option enables alerts for this user.
+            </Typography>
           </DialogContent>
           <DialogActions sx={{ p: 2 }}>
             <Button onClick={closeDialog} disabled={saveUser.isPending}>Cancel</Button>

@@ -1,5 +1,5 @@
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
-import { Alert, AppBar, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, Menu, MenuItem, Toolbar, Typography, useMediaQuery, useTheme } from '@mui/material';
+import { Alert, AppBar, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, Menu, MenuItem, Paper, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Toolbar, Typography, useMediaQuery, useTheme } from '@mui/material';
 import LogoutIcon from '@mui/icons-material/Logout';
 import MenuIcon from '@mui/icons-material/Menu';
 import PeopleAltIcon from '@mui/icons-material/PeopleAlt';
@@ -12,6 +12,9 @@ import { useAuthStore } from '@/store/authStore';
 import { usePosStore } from '@/store/posStore';
 import { ordersApi } from '@/api/orders';
 import { useSocket } from '@/hooks/useSocket';
+import { inventoryApi } from '@/api/inventory';
+import { formatMoney } from '@/lib/format';
+import type { InventorySummary } from '@/types';
 
 const navButtonSx = {
   color: 'inherit',
@@ -28,6 +31,7 @@ export default function AppLayout() {
   const queryClient = useQueryClient();
   useSocket();
   const [startDialogOpen, setStartDialogOpen] = useState(false);
+  const [endDialogOpen, setEndDialogOpen] = useState(false);
   const [navAnchor, setNavAnchor] = useState<HTMLElement | null>(null);
   const [now, setNow] = useState(Date.now());
   const shiftQueryKey = ['shifts', 'me', user?.id] as const;
@@ -38,6 +42,11 @@ export default function AppLayout() {
     refetchInterval: 30_000,
   });
   const activeShift = shiftQuery.data?.active_shift ?? null;
+  const inventorySummaryQuery = useQuery({
+    queryKey: ['inventory', 'summary'],
+    queryFn: inventoryApi.summary,
+    enabled: endDialogOpen && Boolean(user),
+  });
 
   const startShiftMutation = useMutation({
     mutationFn: shiftsApi.start,
@@ -54,6 +63,7 @@ export default function AppLayout() {
     mutationFn: shiftsApi.end,
     onSuccess: async ({ ended }) => {
       await queryClient.invalidateQueries({ queryKey: ['shifts', 'me'] });
+      setEndDialogOpen(false);
       notify(user?.role === 'admin' ? `Shift ended for ${ended} user(s).` : 'Shift ended.', 'success');
     },
     onError: (error) => notify(errorMessage(error), 'error'),
@@ -121,6 +131,9 @@ export default function AppLayout() {
               <Button component={NavLink} to="/admin/inventory" sx={navButtonSx}>
                 Inventory
               </Button>
+              <Button component={NavLink} to="/admin/vendors" sx={navButtonSx}>
+                Vendors
+              </Button>
               <Button component={NavLink} to="/admin/kitchen" sx={navButtonSx}>
                 Kitchen
               </Button>
@@ -174,6 +187,7 @@ export default function AppLayout() {
                 <MenuItem component={NavLink} to="/admin/orders" onClick={() => setNavAnchor(null)}>Orders</MenuItem>
                 <MenuItem component={NavLink} to="/admin/menu" onClick={() => setNavAnchor(null)}>Menu</MenuItem>
                 <MenuItem component={NavLink} to="/admin/inventory" onClick={() => setNavAnchor(null)}>Inventory</MenuItem>
+                <MenuItem component={NavLink} to="/admin/vendors" onClick={() => setNavAnchor(null)}>Vendors</MenuItem>
                 <MenuItem component={NavLink} to="/admin/kitchen" onClick={() => setNavAnchor(null)}>Kitchen</MenuItem>
                 <MenuItem component={NavLink} to="/admin/users" onClick={() => setNavAnchor(null)}>Users</MenuItem>
               </>
@@ -209,10 +223,7 @@ export default function AppLayout() {
                 startShiftMutation.mutate();
                 return;
               }
-              if (user.role === 'admin' && !window.confirm('Ending your shift will end every active user shift. Continue?')) {
-                return;
-              }
-              endShiftMutation.mutate();
+              setEndDialogOpen(true);
             }}
           >
             {activeShift ? (isMobile ? 'End' : 'End shift') : (isMobile ? 'Start' : 'Start shift')}
@@ -257,8 +268,169 @@ export default function AppLayout() {
           </Button>
         </DialogActions>
       </Dialog>
+
+      <Dialog
+        open={endDialogOpen}
+        onClose={() => !endShiftMutation.isPending && setEndDialogOpen(false)}
+        fullWidth
+        maxWidth="md"
+        aria-labelledby="end-shift-title"
+      >
+        <DialogTitle id="end-shift-title">End shift and review inventory</DialogTitle>
+        <DialogContent sx={{ display: 'grid', gap: 2 }}>
+          {user.role === 'admin' && (
+            <Alert severity="warning">Ending your shift will end every active user shift.</Alert>
+          )}
+          {inventorySummaryQuery.isLoading ? (
+            <Box sx={{ display: 'grid', placeItems: 'center', p: 3 }}><Typography>Loading stock report…</Typography></Box>
+          ) : inventorySummaryQuery.isError || !inventorySummaryQuery.data ? (
+            <Alert severity="error">
+              Could not load the stock report. {inventorySummaryQuery.error ? errorMessage(inventorySummaryQuery.error) : ''}
+            </Alert>
+          ) : (
+            <ShiftInventoryReport summary={inventorySummaryQuery.data} onExport={() => {
+              exportInventorySummary(inventorySummaryQuery.data).catch((error: unknown) =>
+                notify(errorMessage(error), 'error'),
+              );
+            }} />
+          )}
+        </DialogContent>
+        <DialogActions sx={{ p: 2 }}>
+          <Button onClick={() => setEndDialogOpen(false)} disabled={endShiftMutation.isPending}>Cancel</Button>
+          <Button
+            variant="contained"
+            color="error"
+            onClick={() => endShiftMutation.mutate()}
+            disabled={endShiftMutation.isPending || shiftQuery.isLoading}
+          >
+            {endShiftMutation.isPending ? 'Ending…' : 'End shift'}
+          </Button>
+        </DialogActions>
+      </Dialog>
     </Box>
   );
+}
+
+function ShiftInventoryReport({ summary, onExport }: { summary: InventorySummary; onExport: () => void }) {
+  return (
+    <>
+      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr 1fr', sm: 'repeat(4, 1fr)' }, gap: 1 }}>
+        <ReportStat label="Stock items" value={summary.total_items} />
+        <ReportStat label="Low stock" value={summary.low_stock_count} />
+        <ReportStat label="Recipe mappings" value={summary.recipe_count} />
+        <ReportStat label="Stock value" value={formatMoney(summary.total_value)} />
+      </Box>
+      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 1 }}>
+        <Typography variant="h6">Stock report</Typography>
+        <Button variant="outlined" onClick={onExport}>Export / save image</Button>
+      </Box>
+      <TableContainer component={Paper} variant="outlined" sx={{ maxHeight: 360 }}>
+        <Table size="small" stickyHeader>
+          <TableHead>
+            <TableRow>
+              <TableCell>Item</TableCell>
+              <TableCell align="right">On hand</TableCell>
+              <TableCell align="right">Minimum</TableCell>
+              <TableCell align="right">Value</TableCell>
+              <TableCell>Status</TableCell>
+            </TableRow>
+          </TableHead>
+          <TableBody>
+            {summary.items.map((item) => {
+              const isLow = item.quantity <= item.minimum_quantity;
+              return (
+                <TableRow key={item.id} sx={isLow ? { bgcolor: 'error.light' } : undefined}>
+                  <TableCell>{item.item_name}</TableCell>
+                  <TableCell align="right">{item.quantity.toFixed(3)} {item.unit}</TableCell>
+                  <TableCell align="right">{item.minimum_quantity.toFixed(3)} {item.unit}</TableCell>
+                  <TableCell align="right">{formatMoney(item.stock_value)}</TableCell>
+                  <TableCell>{isLow ? 'Low' : 'In stock'}</TableCell>
+                </TableRow>
+              );
+            })}
+            {summary.items.length === 0 && (
+              <TableRow><TableCell colSpan={5}>No inventory items recorded.</TableCell></TableRow>
+            )}
+          </TableBody>
+        </Table>
+      </TableContainer>
+    </>
+  );
+}
+
+function ReportStat({ label, value }: { label: string; value: string | number }) {
+  return (
+    <Paper variant="outlined" sx={{ p: 1.5 }}>
+      <Typography variant="caption" color="text.secondary">{label}</Typography>
+      <Typography variant="h6">{value}</Typography>
+    </Paper>
+  );
+}
+
+async function exportInventorySummary(summary: InventorySummary) {
+  const rowHeight = 38;
+  const width = 1200;
+  const height = 220 + summary.items.length * rowHeight;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('Could not create an image for the inventory report.');
+  context.fillStyle = '#ffffff';
+  context.fillRect(0, 0, width, height);
+  context.fillStyle = '#18262B';
+  context.font = 'bold 28px sans-serif';
+  context.fillText('HAWT POS - Shift inventory report', 40, 48);
+  context.font = '16px sans-serif';
+  context.fillText(new Date().toLocaleString(), 40, 78);
+  context.fillText(
+    `Items: ${summary.total_items}   Low stock: ${summary.low_stock_count}   Recipe mappings: ${summary.recipe_count}   Stock value: ${formatMoney(summary.total_value)}`,
+    40,
+    116,
+  );
+  const columns = [40, 460, 690, 900, 1080];
+  context.font = 'bold 16px sans-serif';
+  ['Ingredient', 'On hand', 'Minimum', 'Value', 'Status'].forEach((label, index) =>
+    context.fillText(label, columns[index], 164),
+  );
+  context.font = '15px sans-serif';
+  summary.items.forEach((item, index) => {
+    const y = 198 + index * rowHeight;
+    const low = item.quantity <= item.minimum_quantity;
+    if (low) {
+      context.fillStyle = '#FDE8E7';
+      context.fillRect(28, y - 25, width - 56, rowHeight);
+    }
+    context.fillStyle = low ? '#9D1C17' : '#18262B';
+    context.fillText(item.item_name.slice(0, 48), columns[0], y);
+    context.fillText(`${item.quantity.toFixed(3)} ${item.unit}`, columns[1], y);
+    context.fillText(`${item.minimum_quantity.toFixed(3)} ${item.unit}`, columns[2], y);
+    context.fillText(formatMoney(item.stock_value), columns[3], y);
+    context.fillText(low ? 'LOW STOCK' : 'In stock', columns[4], y);
+  });
+  const blob = await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob((result) => {
+      if (result) resolve(result);
+      else reject(new Error('Could not export the inventory report image.'));
+    }, 'image/png');
+  });
+  const filename = `inventory-shift-report-${new Date().toISOString().slice(0, 10)}.png`;
+  const file = new File([blob], filename, { type: 'image/png' });
+  if (navigator.share && navigator.canShare?.({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file], title: 'Inventory shift report' });
+      return;
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return;
+      if (!(error instanceof DOMException && error.name === 'NotAllowedError')) throw error;
+    }
+  }
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function formatShiftElapsed(startedAt: string, now: number): string {

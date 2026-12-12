@@ -39,11 +39,11 @@ const PIE_COLORS = ['#b50809', '#E8A33D', '#3C8B87', '#B93A32'];
 
 function ChartCard({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <Paper variant="outlined" sx={{ p: 2 }}>
+    <Paper variant="outlined" sx={{ p: { xs: 1.5, sm: 2 }, minWidth: 0 }}>
       <Typography fontWeight={700} sx={{ mb: 1 }}>
         {title}
       </Typography>
-      <Box sx={{ height: 260 }}>{children}</Box>
+      <Box sx={{ height: { xs: 240, sm: 260 }, minWidth: 0 }}>{children}</Box>
     </Paper>
   );
 }

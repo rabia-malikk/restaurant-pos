@@ -4,7 +4,8 @@ import { http } from './client';
 function asFormData(payload: CreateMenuItemPayload | UpdateMenuItemPayload) {
   const form = new FormData();
   Object.entries(payload).forEach(([key, value]) => {
-    if (value !== undefined && key !== 'image') form.append(key, String(value));
+    if (value === undefined || key === 'image') return;
+    form.append(key, key === 'ingredients' ? JSON.stringify(value) : String(value));
   });
   if (payload.image) form.append('image', payload.image);
   return form;

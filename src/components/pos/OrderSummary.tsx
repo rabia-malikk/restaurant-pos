@@ -178,7 +178,7 @@ export default function OrderSummary({
       <Divider />
       <Box sx={{ p: 2 }}>
         <Row label="Subtotal" value={formatMoney(totals.subtotal)} />
-        <Box sx={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 1, mt: 1 }}>
+        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'minmax(0, 1fr) minmax(0, 1fr)' }, gap: 1, mt: 1 }}>
           <FormControl size="small">
             <InputLabel id="discount-type-label">Discount type</InputLabel>
             <Select<DiscountType>
@@ -214,7 +214,7 @@ export default function OrderSummary({
         {totals.deliveryFee > 0 && <Row label="Delivery fee" value={formatMoney(totals.deliveryFee)} />}
         <Row label="Total" value={formatMoney(totals.total)} strong />
 
-        <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 1, mt: 2 }}>
+        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 1, mt: 2 }}>
           <Button variant="outlined" size="large" onClick={onSave} disabled={saving}>
             {saving ? 'Saving…' : 'Save order'}
           </Button>

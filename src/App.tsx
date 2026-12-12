@@ -15,6 +15,7 @@ import DashboardPage from '@/pages/admin/DashboardPage';
 import OrdersPage from '@/pages/admin/OrdersPage';
 import MenuPage from '@/pages/admin/MenuPage';
 import InventoryPage from '@/pages/admin/InventoryPage';
+import VendorsPage from '@/pages/admin/VendorsPage';
 import KitchenPage from '@/pages/admin/KitchenPage';
 import UsersPage from '@/pages/admin/UsersPage';
 
@@ -37,6 +38,7 @@ export default function App() {
             <Route element={<ProtectedRoute roles={['admin']} />}>
               <Route path="/admin" element={<DashboardPage />} />
               <Route path="/admin/inventory" element={<InventoryPage />} />
+              <Route path="/admin/vendors" element={<VendorsPage />} />
               <Route path="/admin/users" element={<UsersPage />} />
             </Route>
             <Route element={<ProtectedRoute features={['orders']} />}>

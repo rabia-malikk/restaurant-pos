@@ -14,6 +14,7 @@ export interface User {
   username: string;
   role: Role;
   is_active: boolean;
+  inventory_notifications: boolean;
   features: UserFeature[];
 }
 
@@ -44,6 +45,7 @@ export interface CreateUserPayload {
   password: string;
   role: Role;
   is_active: boolean;
+  inventory_notifications: boolean;
   features: UserFeature[];
 }
 
@@ -67,6 +69,12 @@ export interface MenuItem {
   price: number;
   meal_available: boolean;
   meal_price: number;
+  ingredients: { inventory_item_id: number; item_name: string; unit: string; quantity_per_sale: number }[];
+  meal_drink_inventory_item_id: number | null;
+  meal_drink_quantity: number | null;
+  meal_drink_unit: string | null;
+  meal_fries_menu_item_id: number | null;
+  meal_fries_menu_item_name: string | null;
   prep_time_minutes: number;
   is_available: boolean;
 }
@@ -78,6 +86,10 @@ export interface CreateMenuItemPayload {
   price: number;
   meal_available: boolean;
   meal_price: number;
+  ingredients: { inventory_item_id: number; quantity_per_sale: number }[];
+  meal_drink_inventory_item_id: number | null;
+  meal_drink_quantity: number | null;
+  meal_fries_menu_item_id: number | null;
   prep_time_minutes: number;
   image?: File;
 }
@@ -91,30 +103,126 @@ export interface MenuResponse {
   items: MenuItem[];
 }
 
+export interface Vendor {
+  id: number;
+  vendor_name: string;
+  contact_name: string | null;
+  phone: string | null;
+  email: string | null;
+  address: string | null;
+  assigned_item_count: number;
+}
+
+export interface SaveVendorPayload {
+  vendor_name: string;
+  contact_name: string | null;
+  phone: string | null;
+  email: string | null;
+  address: string | null;
+}
+
 export interface InventoryPurchase {
   id: number;
+  inventory_item_id: number | null;
+  vendor_id: number | null;
+  vendor_name: string | null;
   item_name: string;
   quantity: number;
   unit: string;
+  purchase_unit_code: string;
   unit_cost: number;
   purchased_at: string;
+}
+
+export interface InventoryRecipe {
+  menu_item_id: number;
+  menu_item_name: string;
+  quantity_per_sale: number;
+}
+
+export interface InventoryItem {
+  id: number;
+  item_name: string;
+  unit: string;
+  unit_code: string;
+  unit_dimension: string;
+  default_vendor_id: number | null;
+  default_vendor_name: string | null;
+  unit_cost: number;
+  quantity: number;
+  minimum_quantity: number;
+  average_unit_cost: number;
+  stock_value: number;
+  recipes: InventoryRecipe[];
+}
+
+export interface InventoryUnit {
+  unit_code: string;
+  unit_name: string;
+  symbol: string;
+  dimension: string;
+  base_unit_code: string | null;
+  conversion_to_base: number;
+  is_custom: boolean;
+}
+
+export interface InventorySummary {
+  items: InventoryItem[];
+  total_items: number;
+  low_stock_count: number;
+  recipe_count: number;
+  total_value: number;
 }
 
 export interface ProductionPlanEntry {
   menu_item_id: number;
   quantity: number;
+  suggested_quantity: number;
+  is_manual: boolean;
 }
 
+export type ProductionPlanChange =
+  | { menu_item_id: number; quantity: number }
+  | { menu_item_id: number; use_suggested: true };
+
 export interface InventoryResponse {
+  items: InventoryItem[];
+  units: InventoryUnit[];
   purchases: InventoryPurchase[];
   production_plan: ProductionPlanEntry[];
 }
 
 export interface CreateInventoryPurchasePayload {
+  items: {
+    inventory_item_id: number;
+    quantity: number;
+    unit_code: string;
+    unit_cost: number;
+  }[];
+}
+
+export interface UpdateInventoryItemPayload {
   item_name: string;
-  quantity: number;
-  unit: string;
+  unit_code: string;
+  vendor_id: number | null;
   unit_cost: number;
+  minimum_quantity: number;
+}
+
+export interface CreateInventoryItemPayload extends UpdateInventoryItemPayload {}
+
+export interface CreateInventoryUnitPayload {
+  unit_name: string;
+  symbol: string;
+  based_on_unit_code: string;
+  equivalent_quantity: number;
+}
+
+export interface InventoryIngredientOption {
+  id: number;
+  item_name: string;
+  unit: string;
+  unit_code: string;
 }
 
 /** A line on an order. Name and price are snapshots taken when the round was saved. */

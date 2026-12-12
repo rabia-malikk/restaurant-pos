@@ -6,4 +6,8 @@ dist
 !.env.example
 *.log
 *.sql
+!server/inventory.sql
+!server/inventory-master.sql
+!server/vendors.sql
+!server/mrp-upgrade.sql
 .DS_Store

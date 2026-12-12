@@ -278,13 +278,18 @@ export default function PosPage() {
           sx={{
             height: { xs: 'auto', md: '100%' },
             display: 'grid',
-            gridTemplateColumns: { xs: '1fr', md: '280px 1fr 340px', lg: '300px 1fr 380px' },
-            gridTemplateRows: { xs: 'auto', md: '1fr' },
+            gridTemplateColumns: {
+              xs: 'minmax(0, 1fr)',
+              md: '240px minmax(0, 1fr)',
+              lg: '280px minmax(0, 1fr) 340px',
+              xl: '300px minmax(0, 1fr) 380px',
+            },
+            gridTemplateRows: { xs: 'auto', md: 'minmax(360px, 1fr) auto', lg: 'minmax(0, 1fr)' },
             bgcolor: 'divider',
             gap: '1px',
           }}
         >
-          <Box sx={{ ...panelSx, overflow: { xs: 'visible', md: 'hidden' }, maxHeight: { xs: 'none', md: 'none' }, minHeight: { xs: 220, md: 0 } }}>
+          <Box sx={{ ...panelSx, overflow: { xs: 'visible', md: 'hidden' }, minHeight: { xs: 220, md: 0 }, gridRow: { md: '1 / 3', lg: 'auto' } }}>
             <DraftsPanel
               orders={openOrders}
               loading={isLoading}
@@ -297,7 +302,7 @@ export default function PosPage() {
             />
           </Box>
 
-          <Box sx={{ ...panelSx, bgcolor: 'background.default', minHeight: { xs: 300, md: 0 } }}>
+          <Box sx={{ ...panelSx, bgcolor: 'background.default', minWidth: 0, minHeight: { xs: 300, md: 0 } }}>
             {order ? (
               <Box sx={{ p: 2, display: 'flex', flexDirection: 'column', gap: 2 }}>
                 <Box>
@@ -328,7 +333,7 @@ export default function PosPage() {
             )}
           </Box>
 
-          <Box sx={{ ...panelSx, overflow: { xs: 'visible', md: 'hidden' }, maxHeight: { xs: 'none', md: 'none' }, minHeight: { xs: 300, md: 0 } }}>
+          <Box sx={{ ...panelSx, overflow: { xs: 'visible', md: 'hidden' }, minHeight: { xs: 300, md: 0 }, gridColumn: { md: '2 / -1', lg: 'auto' } }}>
             <OrderSummary
               saving={saveMutation.isPending || cancelMutation.isPending || removeSavedItemMutation.isPending}
               onSave={handleSave}

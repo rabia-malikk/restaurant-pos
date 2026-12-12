@@ -150,7 +150,7 @@ export default function KitchenPage() {
           </CardContent>
         </Card>
       ) : view === 'items' ? (
-        <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))' }}>
+        <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'repeat(auto-fill, minmax(260px, 1fr))' } }}>
           {tickets.map(({ order, round, item }) => {
             const title = orderTitle(order);
             const timer = remainingMs(round, now);
@@ -199,7 +199,7 @@ export default function KitchenPage() {
           })}
         </Box>
       ) : (
-        <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))' }}>
+        <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'repeat(auto-fill, minmax(280px, 1fr))' } }}>
           {orders.map((order) => {
             const rounds = preparingRounds(order);
             return (

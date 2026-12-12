@@ -27,6 +27,7 @@ const shiftDateFormatter = new Intl.DateTimeFormat('en-CA', {
 if (!process.env.DB_USER || !process.env.DB_PASSWORD || !process.env.DB_NAME) {
   throw new Error('Set DB_USER, DB_PASSWORD, and DB_NAME in the root .env file.');
 }
+
 if (process.env.DB_NAME !== 'hawt_pos') {
   throw new Error('DB_NAME must be hawt_pos for this database setup.');
 }
@@ -151,7 +152,34 @@ function publicUser(row) {
     username: row.username,
     role: row.role,
     is_active: Boolean(row.is_active),
+    inventory_notifications: Boolean(row.inventory_notifications),
     features: row.features ?? [],
+  };
+}
+
+function publicVendor(row) {
+  return {
+    id: number(row.id),
+    vendor_name: row.vendor_name,
+    contact_name: row.contact_name,
+    phone: row.phone,
+    email: row.email,
+    address: row.address,
+    assigned_item_count: number(row.assigned_item_count ?? 0),
+  };
+}
+
+function vendorPayload(body) {
+  const email = optionalText(body?.email, 'Email', 254);
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new HttpError(400, 'Enter a valid vendor email address.');
+  }
+  return {
+    vendor_name: requiredText(body?.vendor_name, 'Vendor name', 120),
+    contact_name: optionalText(body?.contact_name, 'Contact name', 120),
+    phone: optionalText(body?.phone, 'Phone', 40),
+    email,
+    address: optionalText(body?.address, 'Address', 500),
   };
 }
 
@@ -161,11 +189,24 @@ function parseId(value, label = 'id') {
   return id;
 }
 
+function optionalId(value, label = 'id') {
+  if (value === undefined || value === null || value === '') return null;
+  return parseId(value, label);
+}
+
 function requiredText(value, label, maxLength) {
   if (typeof value !== 'string' || !value.trim() || value.trim().length > maxLength) {
     throw new HttpError(400, `${label} is required and must be at most ${maxLength} characters.`);
   }
   return value.trim();
+}
+
+function optionalText(value, label, maxLength) {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value !== 'string' || value.trim().length > maxLength) {
+    throw new HttpError(400, `${label} must be at most ${maxLength} characters.`);
+  }
+  return value.trim() || null;
 }
 
 function booleanValue(value, label) {
@@ -198,7 +239,7 @@ async function sessionForToken(token) {
   if (!token) return null;
   const tokenHash = createHash('sha256').update(token).digest('hex');
   const result = await rows(
-    `SELECT u.id, u.name, u.username, u.role, u.is_active
+    `SELECT u.id, u.name, u.username, u.role, u.is_active, u.inventory_notifications
        FROM user_sessions s
        JOIN users u ON u.id = s.user_id
       WHERE s.token_hash = ? AND s.revoked_at IS NULL
@@ -287,12 +328,375 @@ async function userFeatures(userId, connection = pool) {
 
 async function userWithFeatures(userId, connection = pool) {
   const [user] = await rows(
-    'SELECT id, name, username, role, is_active FROM users WHERE id = ?',
+    'SELECT id, name, username, role, is_active, inventory_notifications FROM users WHERE id = ?',
     [userId],
     connection,
   );
   if (!user) return null;
   return publicUser({ ...user, features: await userFeatures(userId, connection) });
+}
+
+async function inventorySummary(connection = pool) {
+  const stockRows = await rows(
+    `SELECT i.id, i.item_name, u.symbol AS unit, i.unit_code, u.dimension AS unit_dimension,
+            i.default_vendor_id, v.vendor_name AS default_vendor_name,
+            i.unit_cost, i.minimum_quantity,
+            (COALESCE(p.base_quantity, 0) - COALESCE(c.quantity, 0)) / u.conversion_to_base AS quantity,
+            COALESCE(p.average_base_unit_cost, 0) * u.conversion_to_base AS average_unit_cost,
+            (COALESCE(p.base_quantity, 0) - COALESCE(c.quantity, 0))
+              * COALESCE(p.average_base_unit_cost, 0) AS stock_value
+       FROM inventory_items i
+       JOIN inventory_units u ON u.unit_code = i.unit_code
+       LEFT JOIN vendors v ON v.id = i.default_vendor_id
+       LEFT JOIN (
+         SELECT inventory_item_id, SUM(base_quantity) AS base_quantity,
+                SUM(base_quantity * base_unit_cost) / NULLIF(SUM(base_quantity), 0) AS average_base_unit_cost
+           FROM inventory_purchases
+          GROUP BY inventory_item_id
+       ) p ON p.inventory_item_id = i.id
+       LEFT JOIN (
+         SELECT inventory_item_id, SUM(quantity) AS quantity
+           FROM inventory_consumptions
+          GROUP BY inventory_item_id
+       ) c ON c.inventory_item_id = i.id
+      ORDER BY i.item_name, i.unit`,
+    [],
+    connection,
+  );
+  const recipeRows = await rows(
+    `SELECT r.inventory_item_id, r.menu_item_id, m.name AS menu_item_name,
+            r.quantity_per_sale / u.conversion_to_base AS quantity_per_sale
+       FROM inventory_recipes r
+       JOIN inventory_items i ON i.id = r.inventory_item_id
+       JOIN inventory_units u ON u.unit_code = i.unit_code
+       JOIN menu_items m ON m.id = r.menu_item_id
+      ORDER BY m.name`,
+    [],
+    connection,
+  );
+  const recipesByItem = new Map();
+  for (const recipe of recipeRows) {
+    const recipes = recipesByItem.get(number(recipe.inventory_item_id)) ?? [];
+    recipes.push({
+      menu_item_id: number(recipe.menu_item_id),
+      menu_item_name: recipe.menu_item_name,
+      quantity_per_sale: number(recipe.quantity_per_sale),
+    });
+    recipesByItem.set(number(recipe.inventory_item_id), recipes);
+  }
+  const items = stockRows.map((row) => {
+    const quantity = number(row.quantity);
+    const averageUnitCost = number(row.average_unit_cost);
+    return {
+      id: number(row.id),
+      item_name: row.item_name,
+      unit: row.unit,
+      unit_code: row.unit_code,
+      unit_dimension: row.unit_dimension,
+      default_vendor_id: row.default_vendor_id === null ? null : number(row.default_vendor_id),
+      default_vendor_name: row.default_vendor_name ?? null,
+      unit_cost: number(row.unit_cost),
+      quantity,
+      minimum_quantity: number(row.minimum_quantity),
+      average_unit_cost: averageUnitCost,
+      stock_value: number(row.stock_value),
+      recipes: recipesByItem.get(number(row.id)) ?? [],
+    };
+  });
+  return {
+    items,
+    total_items: items.length,
+    low_stock_count: items.filter((item) => item.quantity <= item.minimum_quantity).length,
+    recipe_count: items.reduce((total, item) => total + item.recipes.length, 0),
+    total_value: items.reduce((total, item) => total + item.stock_value, 0),
+  };
+}
+
+async function inventoryProductionPlan(connection = pool) {
+  const rowsWithRecipes = await rows(
+    `SELECT mi.id AS menu_item_id, r.inventory_item_id, r.quantity_per_sale,
+            COALESCE(p.base_quantity, 0) - COALESCE(c.quantity, 0) AS stock_base_quantity
+       FROM menu_items mi
+       JOIN categories cat ON cat.id = mi.category_id AND cat.is_active = 1
+       LEFT JOIN inventory_recipes r ON r.menu_item_id = mi.id
+       LEFT JOIN (
+         SELECT inventory_item_id, SUM(base_quantity) AS base_quantity
+           FROM inventory_purchases GROUP BY inventory_item_id
+       ) p ON p.inventory_item_id = r.inventory_item_id
+       LEFT JOIN (
+         SELECT inventory_item_id, SUM(quantity) AS quantity
+           FROM inventory_consumptions GROUP BY inventory_item_id
+       ) c ON c.inventory_item_id = r.inventory_item_id
+      WHERE mi.is_active = 1`,
+    [],
+    connection,
+  );
+  const suggestions = new Map();
+  for (const recipe of rowsWithRecipes) {
+    const menuItemId = number(recipe.menu_item_id);
+    if (!suggestions.has(menuItemId)) suggestions.set(menuItemId, null);
+    if (recipe.inventory_item_id === null) continue;
+    const available = number(recipe.stock_base_quantity);
+    const perSale = number(recipe.quantity_per_sale);
+    const possible = perSale > 0 ? Math.max(0, Math.floor(available / perSale)) : 0;
+    const current = suggestions.get(menuItemId);
+    suggestions.set(menuItemId, current === null ? possible : Math.min(current, possible));
+  }
+  const manualRows = await rows('SELECT menu_item_id, quantity FROM production_plan', [], connection);
+  const manualById = new Map(manualRows.map((entry) => [number(entry.menu_item_id), number(entry.quantity)]));
+  return [...suggestions].map(([menuItemId, suggested]) => {
+    const isManual = manualById.has(menuItemId);
+    const suggestedQuantity = suggested ?? 0;
+    return {
+      menu_item_id: menuItemId,
+      quantity: isManual ? manualById.get(menuItemId) : suggestedQuantity,
+      suggested_quantity: suggestedQuantity,
+      is_manual: isManual,
+    };
+  });
+}
+
+async function lowStockNotification() {
+  const summary = await inventorySummary();
+  const lowStock = summary.items
+    .filter((item) => item.quantity <= item.minimum_quantity)
+    .map(({ item_name, unit, quantity, minimum_quantity }) => ({
+      item_name,
+      unit,
+      quantity,
+      minimum_quantity,
+    }));
+  return lowStock.length ? { items: lowStock, created_at: new Date().toISOString() } : null;
+}
+
+async function emitInventoryLowStock() {
+  try {
+    const notification = await lowStockNotification();
+    if (!notification) return;
+    const recipients = await rows(
+      `SELECT id FROM users
+        WHERE is_active = 1 AND (role = 'admin' OR inventory_notifications = 1)`,
+    );
+    for (const recipient of recipients) {
+      io.to(`user:${number(recipient.id)}`).emit('inventory:low-stock', notification);
+    }
+  } catch (error) {
+    console.error('Could not send inventory low-stock notifications:', error.message);
+  }
+}
+
+async function recordInventoryConsumption(orderItem, connection) {
+  const recipes = await rows(
+    `SELECT inventory_item_id, quantity_per_sale
+       FROM inventory_recipes WHERE menu_item_id = ?`,
+    [orderItem.menu_item_id],
+    connection,
+  );
+  const quantities = new Map();
+  for (const recipe of recipes) {
+    quantities.set(
+      number(recipe.inventory_item_id),
+      (quantities.get(number(recipe.inventory_item_id)) ?? 0) +
+        number(recipe.quantity_per_sale) * number(orderItem.quantity),
+    );
+  }
+  if (orderItem.is_meal) {
+    const [meal] = await rows(
+      `SELECT drink_inventory_item_id, drink_quantity, fries_menu_item_id
+         FROM menu_item_meals WHERE menu_item_id = ?`,
+      [orderItem.menu_item_id],
+      connection,
+    );
+    if (meal) {
+      const drinkId = number(meal.drink_inventory_item_id);
+      quantities.set(
+        drinkId,
+        (quantities.get(drinkId) ?? 0) + number(meal.drink_quantity) * number(orderItem.quantity),
+      );
+      const friesRecipes = await rows(
+        `SELECT inventory_item_id, quantity_per_sale
+           FROM inventory_recipes WHERE menu_item_id = ?`,
+        [meal.fries_menu_item_id],
+        connection,
+      );
+      for (const recipe of friesRecipes) {
+        const ingredientId = number(recipe.inventory_item_id);
+        quantities.set(
+          ingredientId,
+          (quantities.get(ingredientId) ?? 0) +
+            number(recipe.quantity_per_sale) * number(orderItem.quantity),
+        );
+      }
+    }
+  }
+  for (const [inventoryItemId, quantity] of quantities) {
+    await rows(
+      `INSERT INTO inventory_consumptions (inventory_item_id, order_item_id, quantity, served_at)
+       VALUES (?, ?, ?, UTC_TIMESTAMP())`,
+      [inventoryItemId, orderItem.id, quantity],
+      connection,
+    );
+  }
+}
+
+function parseJsonArray(value, label) {
+  let parsed = value;
+  if (typeof value === 'string') {
+    try {
+      parsed = JSON.parse(value);
+    } catch {
+      throw new HttpError(400, `${label} must be a valid JSON array.`);
+    }
+  }
+  if (!Array.isArray(parsed)) throw new HttpError(400, `${label} must be an array.`);
+  return parsed;
+}
+
+async function normalizeMenuIngredients(value, connection = pool) {
+  if (value === undefined) return null;
+  const entries = parseJsonArray(value, 'ingredients').map((entry) => ({
+    inventory_item_id: parseId(entry?.inventory_item_id, 'inventory item id'),
+    quantity_per_sale: Number(entry?.quantity_per_sale),
+  }));
+  if (
+    entries.some((entry) => !Number.isFinite(entry.quantity_per_sale) || entry.quantity_per_sale <= 0) ||
+    entries.length !== new Set(entries.map((entry) => entry.inventory_item_id)).size
+  ) {
+    throw new HttpError(400, 'Ingredient quantities must be positive, with no duplicate ingredients.');
+  }
+  if (!entries.length) return [];
+  const ingredients = await rows(
+    `SELECT i.id, u.conversion_to_base
+       FROM inventory_items i
+       JOIN inventory_units u ON u.unit_code = i.unit_code
+      WHERE i.id IN (${entries.map(() => '?').join(',')})`,
+    entries.map((entry) => entry.inventory_item_id),
+    connection,
+  );
+  if (ingredients.length !== entries.length) {
+    throw new HttpError(400, 'A recipe references an unknown inventory item.');
+  }
+  const conversionById = new Map(ingredients.map((item) => [number(item.id), number(item.conversion_to_base)]));
+  return entries.map((entry) => ({
+    inventory_item_id: entry.inventory_item_id,
+    quantity_per_sale: entry.quantity_per_sale * conversionById.get(entry.inventory_item_id),
+  }));
+}
+
+async function normalizeMealConfig(body, menuItemId, connection = pool) {
+  const drinkId = parseId(body?.meal_drink_inventory_item_id, 'meal drink inventory item id');
+  const friesId = parseId(body?.meal_fries_menu_item_id, 'meal fries menu item id');
+  const drinkQuantity = Number(body?.meal_drink_quantity);
+  if (!Number.isFinite(drinkQuantity) || drinkQuantity <= 0) {
+    throw new HttpError(400, 'Drink quantity per meal must be greater than zero.');
+  }
+  if (menuItemId === friesId) throw new HttpError(400, 'A menu item cannot be its own meal fries option.');
+  const [drink] = await rows(
+    `SELECT u.conversion_to_base FROM inventory_items i
+       JOIN inventory_units u ON u.unit_code = i.unit_code
+      WHERE i.id = ?`,
+    [drinkId],
+    connection,
+  );
+  if (!drink) throw new HttpError(400, 'Choose an existing drink ingredient from inventory.');
+  const [fries] = await rows(
+    'SELECT id FROM menu_items WHERE id = ? AND is_active = 1',
+    [friesId],
+    connection,
+  );
+  if (!fries) throw new HttpError(400, 'Choose an active menu item for the meal fries option.');
+  return {
+    drink_inventory_item_id: drinkId,
+    drink_quantity: drinkQuantity * number(drink.conversion_to_base),
+    fries_menu_item_id: friesId,
+  };
+}
+
+async function saveMenuConfiguration(menuItemId, ingredients, mealConfig, connection) {
+  if (ingredients !== null) {
+    await rows('DELETE FROM inventory_recipes WHERE menu_item_id = ?', [menuItemId], connection);
+    for (const ingredient of ingredients) {
+      await rows(
+        `INSERT INTO inventory_recipes (inventory_item_id, menu_item_id, quantity_per_sale)
+         VALUES (?, ?, ?)`,
+        [ingredient.inventory_item_id, menuItemId, ingredient.quantity_per_sale],
+        connection,
+      );
+    }
+  }
+  if (mealConfig !== undefined) {
+    await rows('DELETE FROM menu_item_meals WHERE menu_item_id = ?', [menuItemId], connection);
+    if (mealConfig) {
+      await rows(
+        `INSERT INTO menu_item_meals
+           (menu_item_id, drink_inventory_item_id, drink_quantity, fries_menu_item_id)
+         VALUES (?, ?, ?, ?)`,
+        [
+          menuItemId,
+          mealConfig.drink_inventory_item_id,
+          mealConfig.drink_quantity,
+          mealConfig.fries_menu_item_id,
+        ],
+        connection,
+      );
+    }
+  }
+}
+
+async function menuItemResponse(id, connection = pool) {
+  const [item] = await rows(
+    `SELECT mi.id, mi.category_id, mi.name, mi.description, mi.price, mi.meal_available, mi.meal_price,
+            mi.prep_time_minutes, mi.image_document_id, mi.is_available
+       FROM menu_items mi WHERE mi.id = ?`,
+    [id],
+    connection,
+  );
+  if (!item) throw new HttpError(404, 'Menu item not found.');
+  const ingredients = await rows(
+    `SELECT r.inventory_item_id, i.item_name, i.unit,
+            r.quantity_per_sale / u.conversion_to_base AS quantity_per_sale
+       FROM inventory_recipes r
+       JOIN inventory_items i ON i.id = r.inventory_item_id
+       JOIN inventory_units u ON u.unit_code = i.unit_code
+      WHERE r.menu_item_id = ? ORDER BY i.item_name`,
+    [id],
+    connection,
+  );
+  const [meal] = await rows(
+    `SELECT meal.drink_inventory_item_id,
+            meal.drink_quantity / drink_unit.conversion_to_base AS drink_quantity,
+            drink.unit AS drink_unit, meal.fries_menu_item_id, fries.name AS fries_menu_item_name
+       FROM menu_item_meals meal
+       JOIN inventory_items drink ON drink.id = meal.drink_inventory_item_id
+       JOIN inventory_units drink_unit ON drink_unit.unit_code = drink.unit_code
+       JOIN menu_items fries ON fries.id = meal.fries_menu_item_id
+      WHERE meal.menu_item_id = ?`,
+    [id],
+    connection,
+  );
+  return {
+    id: number(item.id),
+    category_id: number(item.category_id),
+    name: item.name,
+    description: item.description ?? undefined,
+    image_url: item.image_document_id ? `/api/documents/${number(item.image_document_id)}` : undefined,
+    price: number(item.price),
+    meal_available: Boolean(item.meal_available),
+    meal_price: number(item.meal_price),
+    ingredients: ingredients.map((ingredient) => ({
+      inventory_item_id: number(ingredient.inventory_item_id),
+      item_name: ingredient.item_name,
+      unit: ingredient.unit,
+      quantity_per_sale: number(ingredient.quantity_per_sale),
+    })),
+    meal_drink_inventory_item_id: meal ? number(meal.drink_inventory_item_id) : null,
+    meal_drink_quantity: meal ? number(meal.drink_quantity) : null,
+    meal_drink_unit: meal?.drink_unit ?? null,
+    meal_fries_menu_item_id: meal ? number(meal.fries_menu_item_id) : null,
+    meal_fries_menu_item_name: meal?.fries_menu_item_name ?? null,
+    prep_time_minutes: number(item.prep_time_minutes),
+    is_available: Boolean(item.is_available),
+  };
 }
 
 function isOpenStatus(status) {
@@ -625,7 +1029,8 @@ app.post('/api/auth/login', route(async (req, res) => {
   }
 
   const results = await rows(
-    `SELECT id, name, username, password_hash, role, is_active, failed_login_count, locked_until
+    `SELECT id, name, username, password_hash, role, is_active, inventory_notifications,
+            failed_login_count, locked_until
        FROM users WHERE username = ? LIMIT 1`,
     [username],
   );
@@ -673,7 +1078,7 @@ app.post('/api/auth/login', route(async (req, res) => {
   const tokenHash = createHash('sha256').update(token).digest('hex');
   const { previousSessions, authenticatedUser } = await transaction(async (connection) => {
     const [lockedUser] = await rows(
-      `SELECT id, name, username, password_hash, role, is_active, locked_until
+      `SELECT id, name, username, password_hash, role, is_active, inventory_notifications, locked_until
          FROM users WHERE id = ? FOR UPDATE`,
       [found.id],
       connection,
@@ -757,7 +1162,7 @@ app.get('/api/auth/me', requireAuth, route(async (req, res) => {
 // User management
 app.get('/api/users', requireAuth, requireAdmin, route(async (_req, res) => {
   const result = await rows(
-    'SELECT id, name, username, role, is_active FROM users ORDER BY role, name',
+    'SELECT id, name, username, role, is_active, inventory_notifications FROM users ORDER BY role, name',
   );
   res.json(await Promise.all(result.map(async (user) =>
     publicUser({ ...user, features: await userFeatures(user.id) }),
@@ -784,6 +1189,9 @@ app.post('/api/users', requireAuth, requireAdmin, route(async (req, res) => {
   }
   const role = req.body?.role;
   const isActive = req.body?.is_active !== false;
+  const inventoryNotifications = req.body?.inventory_notifications === undefined
+    ? false
+    : booleanValue(req.body.inventory_notifications, 'inventory_notifications');
   if (!['admin', 'staff'].includes(role)) throw new HttpError(400, 'Role must be admin or staff.');
   if (password.length < 8) throw new HttpError(400, 'Password must be at least 8 characters.');
   const features = role === 'staff'
@@ -794,9 +1202,9 @@ app.post('/api/users', requireAuth, requireAdmin, route(async (req, res) => {
   const id = await transaction(async (connection) => {
     if (isActive) await assertUserCapacity(role, connection);
     const result = await rows(
-      `INSERT INTO users (name, username, password_hash, role, is_active, created_by)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-      [name, username, passwordHash, role, isActive ? 1 : 0, req.user.id],
+      `INSERT INTO users (name, username, password_hash, role, is_active, inventory_notifications, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [name, username, passwordHash, role, isActive ? 1 : 0, inventoryNotifications ? 1 : 0, req.user.id],
       connection,
     );
     for (const feature of features) {
@@ -808,13 +1216,15 @@ app.post('/api/users', requireAuth, requireAdmin, route(async (req, res) => {
     }
     return number(result.insertId);
   });
+  io.to(`user:${id}`).emit('permissions:updated');
+  await emitInventoryLowStock();
   res.status(201).json(await userWithFeatures(id));
 }));
 
 app.patch('/api/users/:id', requireAuth, requireAdmin, route(async (req, res) => {
   const id = parseId(req.params.id);
   const [existing] = await rows(
-    'SELECT id, name, username, role, is_active FROM users WHERE id = ?',
+    'SELECT id, name, username, role, is_active, inventory_notifications FROM users WHERE id = ?',
     [id],
   );
   if (!existing) throw new HttpError(404, 'User not found.');
@@ -827,6 +1237,9 @@ app.patch('/api/users/:id', requireAuth, requireAdmin, route(async (req, res) =>
     : requiredText(req.body.username, 'Username', 50).toLowerCase();
   const role = req.body?.role === undefined ? existing.role : req.body.role;
   const isActive = req.body?.is_active === undefined ? Boolean(existing.is_active) : req.body.is_active;
+  const inventoryNotifications = req.body?.inventory_notifications === undefined
+    ? Boolean(existing.inventory_notifications)
+    : booleanValue(req.body.inventory_notifications, 'inventory_notifications');
   const password = req.body?.password;
   if (!['admin', 'staff'].includes(role)) throw new HttpError(400, 'Role must be admin or staff.');
   if (typeof isActive !== 'boolean') throw new HttpError(400, 'is_active must be true or false.');
@@ -848,10 +1261,10 @@ app.patch('/api/users/:id', requireAuth, requireAdmin, route(async (req, res) =>
     await assertNotLastAdmin(id, role, isActive, connection);
     await rows(
       `UPDATE users
-          SET name = ?, username = ?, role = ?, is_active = ?,
+          SET name = ?, username = ?, role = ?, is_active = ?, inventory_notifications = ?,
               password_hash = COALESCE(?, password_hash)
         WHERE id = ?`,
-      [name, username, role, isActive ? 1 : 0, hash, id],
+      [name, username, role, isActive ? 1 : 0, inventoryNotifications ? 1 : 0, hash, id],
       connection,
     );
     await rows('DELETE FROM user_features WHERE user_id = ?', [id], connection);
@@ -893,6 +1306,7 @@ app.patch('/api/users/:id', requireAuth, requireAdmin, route(async (req, res) =>
     }
   });
   io.to(`user:${id}`).emit('permissions:updated');
+  await emitInventoryLowStock();
   res.json(await userWithFeatures(id));
 }));
 
@@ -948,6 +1362,35 @@ app.get('/api/menu', requireAuth, route(async (req, res) => {
       WHERE mi.is_active = 1 ${adminView ? '' : 'AND c.is_active = 1'}
       ORDER BY mi.sort_order, mi.name`,
   );
+  const recipeRows = await rows(
+    `SELECT r.menu_item_id, r.inventory_item_id, i.item_name, i.unit,
+            r.quantity_per_sale / u.conversion_to_base AS quantity_per_sale
+       FROM inventory_recipes r
+       JOIN inventory_items i ON i.id = r.inventory_item_id
+       JOIN inventory_units u ON u.unit_code = i.unit_code
+      ORDER BY i.item_name`,
+  );
+  const mealRows = await rows(
+    `SELECT meal.menu_item_id, meal.drink_inventory_item_id,
+            meal.drink_quantity / drink_unit.conversion_to_base AS drink_quantity,
+            drink.unit AS drink_unit, fries.id AS fries_menu_item_id, fries.name AS fries_menu_item_name
+       FROM menu_item_meals meal
+       JOIN inventory_items drink ON drink.id = meal.drink_inventory_item_id
+       JOIN inventory_units drink_unit ON drink_unit.unit_code = drink.unit_code
+       JOIN menu_items fries ON fries.id = meal.fries_menu_item_id`,
+  );
+  const ingredientsByMenuItem = new Map();
+  for (const recipe of recipeRows) {
+    const ingredients = ingredientsByMenuItem.get(number(recipe.menu_item_id)) ?? [];
+    ingredients.push({
+      inventory_item_id: number(recipe.inventory_item_id),
+      item_name: recipe.item_name,
+      unit: recipe.unit,
+      quantity_per_sale: number(recipe.quantity_per_sale),
+    });
+    ingredientsByMenuItem.set(number(recipe.menu_item_id), ingredients);
+  }
+  const mealsByMenuItem = new Map(mealRows.map((meal) => [number(meal.menu_item_id), meal]));
   res.json({
     categories: categories.map((category) => ({
       id: number(category.id),
@@ -964,6 +1407,18 @@ app.get('/api/menu', requireAuth, route(async (req, res) => {
       price: number(item.price),
       meal_available: Boolean(item.meal_available),
       meal_price: number(item.meal_price),
+      ingredients: ingredientsByMenuItem.get(number(item.id)) ?? [],
+      meal_drink_inventory_item_id: mealsByMenuItem.has(number(item.id))
+        ? number(mealsByMenuItem.get(number(item.id)).drink_inventory_item_id)
+        : null,
+      meal_drink_quantity: mealsByMenuItem.has(number(item.id))
+        ? number(mealsByMenuItem.get(number(item.id)).drink_quantity)
+        : null,
+      meal_drink_unit: mealsByMenuItem.get(number(item.id))?.drink_unit ?? null,
+      meal_fries_menu_item_id: mealsByMenuItem.has(number(item.id))
+        ? number(mealsByMenuItem.get(number(item.id)).fries_menu_item_id)
+        : null,
+      meal_fries_menu_item_name: mealsByMenuItem.get(number(item.id))?.fries_menu_item_name ?? null,
       prep_time_minutes: number(item.prep_time_minutes),
       is_available: Boolean(item.is_available),
       category_is_active: Boolean(item.category_is_active),
@@ -1042,35 +1497,29 @@ app.post('/api/menu/items', requireAuth, requireFeature('menu'), upload.single('
   }
   const [category] = await rows('SELECT id FROM categories WHERE id = ? AND is_active = 1', [categoryId]);
   if (!category) throw new HttpError(400, 'Category not found.');
+  const parsedIngredients = await normalizeMenuIngredients(req.body?.ingredients);
+  const ingredients = parsedIngredients ?? [];
+  const mealConfig = mealAvailable ? await normalizeMealConfig(req.body, 0) : null;
   const imageId = req.file ? await saveImage(req.file, req.user.id) : null;
-  const result = await rows(
-    `INSERT INTO menu_items
-       (category_id, name, description, price, meal_available, meal_price,
-        prep_time_minutes, image_document_id, created_by)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [categoryId, name, description, price, mealAvailable ? 1 : 0, mealAvailable ? mealPrice : 0,
-       prepTime, imageId, req.user.id],
-  );
-  const item = {
-    id: number(result.insertId),
-    category_id: categoryId,
-    name,
-    description: description ?? undefined,
-    image_url: imageId ? `/api/documents/${imageId}` : undefined,
-    price,
-    meal_available: mealAvailable,
-    meal_price: mealAvailable ? mealPrice : 0,
-    prep_time_minutes: prepTime,
-    is_available: true,
-  };
-  if (imageId) {
-    await rows(
-      "UPDATE documents SET entity_id = ? WHERE id = ?",
-      [item.id, imageId],
+  const itemId = await transaction(async (connection) => {
+    const result = await rows(
+      `INSERT INTO menu_items
+         (category_id, name, description, price, meal_available, meal_price,
+          prep_time_minutes, image_document_id, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [categoryId, name, description, price, mealAvailable ? 1 : 0, mealAvailable ? mealPrice : 0,
+        prepTime, imageId, req.user.id],
+      connection,
     );
-  }
+    const id = number(result.insertId);
+    await saveMenuConfiguration(id, ingredients, mealConfig, connection);
+    if (imageId) {
+      await rows('UPDATE documents SET entity_id = ? WHERE id = ?', [id, imageId], connection);
+    }
+    return id;
+  });
   emitOrderEvent('menu:updated');
-  res.status(201).json(item);
+  res.status(201).json(await menuItemResponse(itemId));
 }));
 
 app.patch('/api/menu/items/:id', requireAuth, requireFeature('menu'), upload.single('image'), route(async (req, res) => {
@@ -1112,33 +1561,36 @@ app.patch('/api/menu/items/:id', requireAuth, requireFeature('menu'), upload.sin
   }
   const [category] = await rows('SELECT id FROM categories WHERE id = ? AND is_active = 1', [categoryId]);
   if (!category) throw new HttpError(400, 'Category not found.');
+  const ingredients = await normalizeMenuIngredients(req.body?.ingredients);
+  const mealConfigProvided = [
+    'meal_drink_inventory_item_id',
+    'meal_drink_quantity',
+    'meal_fries_menu_item_id',
+  ].some((key) => req.body?.[key] !== undefined);
+  const mealConfig = !mealAvailable
+    ? null
+    : mealConfigProvided
+      ? await normalizeMealConfig(req.body, id)
+      : undefined;
   const imageId = req.file ? await saveImage(req.file, req.user.id, id) : existing.image_document_id;
-  await rows(
-    `UPDATE menu_items
-        SET category_id = ?, name = ?, description = ?, price = ?,
-            meal_available = ?, meal_price = ?, prep_time_minutes = ?,
-            image_document_id = ?, is_available = ?
-      WHERE id = ?`,
-    [categoryId, name, description, price, mealAvailable ? 1 : 0,
-      mealAvailable ? mealPrice : 0, prepTime, imageId, isAvailable ? 1 : 0, id],
-  );
+  await transaction(async (connection) => {
+    await rows(
+      `UPDATE menu_items
+          SET category_id = ?, name = ?, description = ?, price = ?,
+              meal_available = ?, meal_price = ?, prep_time_minutes = ?,
+              image_document_id = ?, is_available = ?
+        WHERE id = ?`,
+      [categoryId, name, description, price, mealAvailable ? 1 : 0,
+        mealAvailable ? mealPrice : 0, prepTime, imageId, isAvailable ? 1 : 0, id],
+      connection,
+    );
+    await saveMenuConfiguration(id, ingredients, mealConfig, connection);
+  });
   if (req.file && existing.image_document_id) {
     await rows('UPDATE documents SET deleted_at = UTC_TIMESTAMP() WHERE id = ?', [existing.image_document_id]);
   }
-  const item = {
-    id,
-    category_id: categoryId,
-    name,
-    description: description ?? undefined,
-    image_url: imageId ? `/api/documents/${number(imageId)}` : undefined,
-    price,
-    meal_available: mealAvailable,
-    meal_price: mealAvailable ? mealPrice : 0,
-    prep_time_minutes: prepTime,
-    is_available: Boolean(isAvailable),
-  };
   emitOrderEvent('menu:updated');
-  res.json(item);
+  res.json(await menuItemResponse(id));
 }));
 
 app.delete('/api/menu/items/:id', requireAuth, requireFeature('menu'), route(async (req, res) => {
@@ -1161,54 +1613,277 @@ app.delete('/api/menu/items/:id', requireAuth, requireFeature('menu'), route(asy
   res.status(204).end();
 }));
 
-// Inventory. The additional inventory tables are supplied in server/migrations/001_inventory.sql.
-app.get('/api/inventory', requireAuth, requireAdmin, route(async (_req, res) => {
-  const purchases = await rows(
-    `SELECT id, item_name, quantity, unit, unit_cost, purchased_at
-       FROM inventory_purchases ORDER BY purchased_at DESC, id DESC`,
+// Inventory
+app.get('/api/vendors', requireAuth, requireAdmin, route(async (_req, res) => {
+  const vendors = await rows(
+    `SELECT v.id, v.vendor_name, v.contact_name, v.phone, v.email, v.address,
+            COUNT(i.id) AS assigned_item_count
+       FROM vendors v
+       LEFT JOIN inventory_items i ON i.default_vendor_id = v.id
+      GROUP BY v.id, v.vendor_name, v.contact_name, v.phone, v.email, v.address
+      ORDER BY v.vendor_name`,
   );
-  const productionPlan = await rows(
-    'SELECT menu_item_id, quantity FROM production_plan ORDER BY menu_item_id',
+  res.json(vendors.map(publicVendor));
+}));
+
+app.post('/api/vendors', requireAuth, requireAdmin, route(async (req, res) => {
+  const vendor = vendorPayload(req.body);
+  const [duplicate] = await rows('SELECT id FROM vendors WHERE vendor_name = ?', [vendor.vendor_name]);
+  if (duplicate) throw new HttpError(409, 'A vendor with this name already exists.');
+  const result = await rows(
+    `INSERT INTO vendors (vendor_name, contact_name, phone, email, address)
+     VALUES (?, ?, ?, ?, ?)`,
+    [vendor.vendor_name, vendor.contact_name, vendor.phone, vendor.email, vendor.address],
+  );
+  res.status(201).json(publicVendor({ ...vendor, id: result.insertId, assigned_item_count: 0 }));
+}));
+
+app.put('/api/vendors/:id', requireAuth, requireAdmin, route(async (req, res) => {
+  const id = parseId(req.params.id, 'vendor id');
+  const vendor = vendorPayload(req.body);
+  const [existing] = await rows('SELECT id FROM vendors WHERE id = ?', [id]);
+  if (!existing) throw new HttpError(404, 'Vendor not found.');
+  const [duplicate] = await rows('SELECT id FROM vendors WHERE vendor_name = ? AND id <> ?', [vendor.vendor_name, id]);
+  if (duplicate) throw new HttpError(409, 'A vendor with this name already exists.');
+  await rows(
+    `UPDATE vendors
+        SET vendor_name = ?, contact_name = ?, phone = ?, email = ?, address = ?
+      WHERE id = ?`,
+    [vendor.vendor_name, vendor.contact_name, vendor.phone, vendor.email, vendor.address, id],
+  );
+  const [updated] = await rows(
+    `SELECT v.id, v.vendor_name, v.contact_name, v.phone, v.email, v.address,
+            COUNT(i.id) AS assigned_item_count
+       FROM vendors v
+       LEFT JOIN inventory_items i ON i.default_vendor_id = v.id
+      WHERE v.id = ?
+      GROUP BY v.id, v.vendor_name, v.contact_name, v.phone, v.email, v.address`,
+    [id],
+  );
+  res.json(publicVendor(updated));
+}));
+
+app.get('/api/inventory/summary', requireAuth, route(async (_req, res) => {
+  res.json(await inventorySummary());
+}));
+
+app.get('/api/inventory/ingredients', requireAuth, requireFeature('menu'), route(async (_req, res) => {
+  const ingredients = await rows(
+    `SELECT i.id, i.item_name, i.unit, i.unit_code
+       FROM inventory_items i ORDER BY i.item_name`,
+  );
+  res.json(ingredients.map((item) => ({
+    id: number(item.id),
+    item_name: item.item_name,
+    unit: item.unit,
+    unit_code: item.unit_code,
+  })));
+}));
+
+app.get('/api/inventory', requireAuth, requireAdmin, route(async (_req, res) => {
+  const summary = await inventorySummary();
+  const purchases = await rows(
+    `SELECT p.id, p.inventory_item_id, p.vendor_id, v.vendor_name, p.item_name, p.quantity,
+            p.unit, p.purchase_unit_code, p.unit_cost, p.purchased_at
+       FROM inventory_purchases p
+       LEFT JOIN vendors v ON v.id = p.vendor_id
+      ORDER BY p.purchased_at DESC, p.id DESC`,
+  );
+  const units = await rows(
+    `SELECT unit_code, unit_name, symbol, dimension, base_unit_code, conversion_to_base, is_custom
+       FROM inventory_units ORDER BY dimension, unit_name`,
   );
   res.json({
+    items: summary.items,
+    units: units.map((unit) => ({
+      unit_code: unit.unit_code,
+      unit_name: unit.unit_name,
+      symbol: unit.symbol,
+      dimension: unit.dimension,
+      base_unit_code: unit.base_unit_code,
+      conversion_to_base: number(unit.conversion_to_base),
+      is_custom: Boolean(unit.is_custom),
+    })),
     purchases: purchases.map((purchase) => ({
       id: number(purchase.id),
+      inventory_item_id: number(purchase.inventory_item_id),
+      vendor_id: purchase.vendor_id === null ? null : number(purchase.vendor_id),
+      vendor_name: purchase.vendor_name ?? null,
       item_name: purchase.item_name,
       quantity: number(purchase.quantity),
       unit: purchase.unit,
+      purchase_unit_code: purchase.purchase_unit_code,
       unit_cost: number(purchase.unit_cost),
       purchased_at: dateIso(purchase.purchased_at),
     })),
-    production_plan: productionPlan.map((entry) => ({
-      menu_item_id: number(entry.menu_item_id),
-      quantity: number(entry.quantity),
-    })),
+    production_plan: await inventoryProductionPlan(),
   });
 }));
 
-app.post('/api/inventory/purchases', requireAuth, requireAdmin, route(async (req, res) => {
+app.post('/api/inventory/units', requireAuth, requireAdmin, route(async (req, res) => {
+  const unitName = requiredText(req.body?.unit_name, 'Unit name', 80);
+  const symbol = requiredText(req.body?.symbol, 'Unit symbol', 24);
+  const basedOnCode = requiredText(req.body?.based_on_unit_code, 'Base unit', 64);
+  const equivalent = Number(req.body?.equivalent_quantity);
+  if (!Number.isFinite(equivalent) || equivalent <= 0) {
+    throw new HttpError(400, 'Equivalent quantity must be greater than zero.');
+  }
+  const [base] = await rows(
+    'SELECT unit_code, dimension, base_unit_code, conversion_to_base FROM inventory_units WHERE unit_code = ?',
+    [basedOnCode],
+  );
+  if (!base) throw new HttpError(400, 'Choose a valid unit for the conversion.');
+  const rootCode = base.base_unit_code ?? base.unit_code;
+  const unitCode = `custom-${symbol.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`;
+  if (unitCode === 'custom-') throw new HttpError(400, 'Unit symbol must contain letters or numbers.');
+  await rows(
+    `INSERT INTO inventory_units
+       (unit_code, unit_name, symbol, dimension, base_unit_code, conversion_to_base, is_custom)
+     VALUES (?, ?, ?, ?, ?, ?, 1)`,
+    [unitCode, unitName, symbol, base.dimension, rootCode, equivalent * number(base.conversion_to_base)],
+  );
+  const unit = {
+    unit_code: unitCode,
+    unit_name: unitName,
+    symbol,
+    dimension: base.dimension,
+    base_unit_code: rootCode,
+    conversion_to_base: equivalent * number(base.conversion_to_base),
+    is_custom: true,
+  };
+  res.status(201).json(unit);
+}));
+
+app.post('/api/inventory/items', requireAuth, requireAdmin, route(async (req, res) => {
   const itemName = requiredText(req.body?.item_name, 'Ingredient', 120);
-  const unit = requiredText(req.body?.unit, 'Unit', 24);
-  const quantity = Number(req.body?.quantity);
+  const unitCode = requiredText(req.body?.unit_code, 'Unit', 64);
+  const vendorId = optionalId(req.body?.vendor_id, 'vendor id');
   const unitCost = Number(req.body?.unit_cost);
-  if (!Number.isFinite(quantity) || quantity <= 0) throw new HttpError(400, 'Quantity must be greater than zero.');
-  if (!Number.isFinite(unitCost) || unitCost < 0) throw new HttpError(400, 'Unit cost cannot be negative.');
+  const minimumQuantity = Number(req.body?.minimum_quantity);
+  if (!Number.isFinite(unitCost) || unitCost < 0) throw new HttpError(400, 'Unit price cannot be negative.');
+  if (!Number.isFinite(minimumQuantity) || minimumQuantity < 0) {
+    throw new HttpError(400, 'Minimum quantity must be zero or greater.');
+  }
+  const [unit] = await rows('SELECT symbol FROM inventory_units WHERE unit_code = ?', [unitCode]);
+  if (!unit) throw new HttpError(400, 'Choose a valid inventory unit.');
+  if (vendorId !== null) {
+    const [vendor] = await rows('SELECT id FROM vendors WHERE id = ?', [vendorId]);
+    if (!vendor) throw new HttpError(400, 'Choose an existing vendor.');
+  }
   const result = await rows(
-    'INSERT INTO inventory_purchases (item_name, quantity, unit, unit_cost, purchased_by) VALUES (?, ?, ?, ?, ?)',
-    [itemName, quantity, unit, unitCost, req.user.id],
+    `INSERT INTO inventory_items (item_name, unit, unit_code, default_vendor_id, unit_cost, minimum_quantity)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+    [itemName, unit.symbol, unitCode, vendorId, unitCost, minimumQuantity],
   );
-  const [purchase] = await rows(
-    'SELECT id, item_name, quantity, unit, unit_cost, purchased_at FROM inventory_purchases WHERE id = ?',
-    [result.insertId],
-  );
-  res.status(201).json({
-    id: number(purchase.id),
-    item_name: purchase.item_name,
-    quantity: number(purchase.quantity),
-    unit: purchase.unit,
-    unit_cost: number(purchase.unit_cost),
-    purchased_at: dateIso(purchase.purchased_at),
+  const summary = await inventorySummary();
+  await emitInventoryLowStock();
+  res.status(201).json(summary.items.find((item) => item.id === number(result.insertId)));
+}));
+
+app.put('/api/inventory/items/:id', requireAuth, requireAdmin, route(async (req, res) => {
+  const id = parseId(req.params.id, 'inventory item id');
+  const itemName = requiredText(req.body?.item_name, 'Ingredient', 120);
+  const unitCode = requiredText(req.body?.unit_code, 'Unit', 64);
+  const vendorId = optionalId(req.body?.vendor_id, 'vendor id');
+  const unitCost = Number(req.body?.unit_cost);
+  const minimumQuantity = Number(req.body?.minimum_quantity);
+  if (!Number.isFinite(unitCost) || unitCost < 0) throw new HttpError(400, 'Unit price cannot be negative.');
+  if (!Number.isFinite(minimumQuantity) || minimumQuantity < 0) {
+    throw new HttpError(400, 'Minimum quantity must be zero or greater.');
+  }
+  await transaction(async (connection) => {
+    const [item] = await rows(
+      `SELECT i.id, u.dimension AS old_dimension
+         FROM inventory_items i JOIN inventory_units u ON u.unit_code = i.unit_code
+        WHERE i.id = ? FOR UPDATE`,
+      [id],
+      connection,
+    );
+    if (!item) throw new HttpError(404, 'Inventory item not found.');
+    const [unit] = await rows('SELECT symbol, dimension FROM inventory_units WHERE unit_code = ?', [unitCode], connection);
+    if (!unit) throw new HttpError(400, 'Choose a valid inventory unit.');
+    if (vendorId !== null) {
+      const [vendor] = await rows('SELECT id FROM vendors WHERE id = ?', [vendorId], connection);
+      if (!vendor) throw new HttpError(400, 'Choose an existing vendor.');
+    }
+    if (unit.dimension !== item.old_dimension) {
+      throw new HttpError(400, 'An inventory item can only be changed to a unit in the same measurement family.');
+    }
+    await rows(
+      `UPDATE inventory_items
+          SET item_name = ?, unit = ?, unit_code = ?, default_vendor_id = ?, unit_cost = ?, minimum_quantity = ?
+        WHERE id = ?`,
+      [itemName, unit.symbol, unitCode, vendorId, unitCost, minimumQuantity, id],
+      connection,
+    );
   });
+  await emitInventoryLowStock();
+  res.status(204).end();
+}));
+
+app.post('/api/inventory/purchases', requireAuth, requireAdmin, route(async (req, res) => {
+  const entries = req.body?.items;
+  if (!Array.isArray(entries) || !entries.length) {
+    throw new HttpError(400, 'Add at least one inventory item to this purchase.');
+  }
+  const normalized = entries.map((entry) => ({
+    inventory_item_id: parseId(entry?.inventory_item_id, 'inventory item id'),
+    unit_code: requiredText(entry?.unit_code, 'Purchase unit', 64),
+    quantity: Number(entry?.quantity),
+    unit_cost: Number(entry?.unit_cost),
+  }));
+  if (normalized.length !== new Set(normalized.map((entry) => entry.inventory_item_id)).size) {
+    throw new HttpError(400, 'An inventory item can only be listed once per purchase.');
+  }
+  if (normalized.some((entry) => !Number.isFinite(entry.quantity) || entry.quantity <= 0)) {
+    throw new HttpError(400, 'Purchase quantities must be greater than zero.');
+  }
+  if (normalized.some((entry) => !Number.isFinite(entry.unit_cost) || entry.unit_cost < 0)) {
+    throw new HttpError(400, 'Purchase unit prices cannot be negative.');
+  }
+  await transaction(async (connection) => {
+    for (const entry of normalized) {
+      const [item] = await rows(
+        `SELECT i.id, i.item_name, i.unit_code, i.default_vendor_id, iu.dimension AS item_dimension,
+                pu.symbol AS purchase_symbol, pu.dimension AS purchase_dimension, pu.conversion_to_base
+           FROM inventory_items i
+           JOIN inventory_units iu ON iu.unit_code = i.unit_code
+           JOIN inventory_units pu ON pu.unit_code = ?
+          WHERE i.id = ? FOR UPDATE`,
+        [entry.unit_code, entry.inventory_item_id],
+        connection,
+      );
+      if (!item) throw new HttpError(404, 'Inventory item or purchase unit not found.');
+      if (item.default_vendor_id === null) {
+        throw new HttpError(409, `${item.item_name} has no default vendor. Assign a vendor before purchasing it.`);
+      }
+      if (item.item_dimension !== item.purchase_dimension) {
+        throw new HttpError(400, `${item.item_name} must be purchased in a compatible unit.`);
+      }
+      const conversion = number(item.conversion_to_base);
+      await rows(
+        `INSERT INTO inventory_purchases
+           (inventory_item_id, vendor_id, item_name, quantity, unit, purchase_unit_code, unit_cost,
+            base_quantity, base_unit_cost, purchased_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          item.id,
+          item.default_vendor_id,
+          item.item_name,
+          entry.quantity,
+          item.purchase_symbol,
+          entry.unit_code,
+          entry.unit_cost,
+          entry.quantity * conversion,
+          entry.unit_cost / conversion,
+          req.user.id,
+        ],
+        connection,
+      );
+    }
+  });
+  await emitInventoryLowStock();
+  res.status(201).json({ recorded: normalized.length });
 }));
 
 app.put('/api/inventory/production-plan', requireAuth, requireAdmin, route(async (req, res) => {
@@ -1216,13 +1891,20 @@ app.put('/api/inventory/production-plan', requireAuth, requireAdmin, route(async
   if (!Array.isArray(entries)) throw new HttpError(400, 'items must be an array.');
   const normalized = entries.map((entry) => ({
     menu_item_id: parseId(entry?.menu_item_id, 'menu item id'),
-    quantity: Number(entry?.quantity),
+    use_suggested: entry?.use_suggested === true,
+    quantity: entry?.use_suggested === true ? null : Number(entry?.quantity),
   }));
-  if (normalized.some((entry) => !Number.isInteger(entry.quantity) || entry.quantity < 0)) {
+  if (normalized.some((entry) =>
+    (!entry.use_suggested && (!Number.isInteger(entry.quantity) || entry.quantity < 0)) ||
+    (entry.use_suggested && entry.quantity !== null),
+  )) {
     throw new HttpError(400, 'Planned production quantities must be whole numbers of zero or more.');
   }
+  const ids = normalized.map((entry) => entry.menu_item_id);
+  if (new Set(ids).size !== ids.length) {
+    throw new HttpError(400, 'Production plan updates must contain unique menu items.');
+  }
   await transaction(async (connection) => {
-    const ids = normalized.map((entry) => entry.menu_item_id);
     if (ids.length) {
       const found = await rows(
         `SELECT mi.id FROM menu_items mi
@@ -1235,17 +1917,21 @@ app.put('/api/inventory/production-plan', requireAuth, requireAdmin, route(async
         throw new HttpError(400, 'Production plan contains an unknown or disabled menu item.');
       }
     }
-    await rows('DELETE FROM production_plan', [], connection);
     for (const entry of normalized) {
-      await rows(
-        `INSERT INTO production_plan (menu_item_id, quantity, updated_by)
-         VALUES (?, ?, ?)`,
-        [entry.menu_item_id, entry.quantity, req.user.id],
-        connection,
-      );
+      if (entry.use_suggested) {
+        await rows('DELETE FROM production_plan WHERE menu_item_id = ?', [entry.menu_item_id], connection);
+      } else {
+        await rows(
+          `INSERT INTO production_plan (menu_item_id, quantity, updated_by)
+           VALUES (?, ?, ?)
+           ON DUPLICATE KEY UPDATE quantity = VALUES(quantity), updated_by = VALUES(updated_by)`,
+          [entry.menu_item_id, entry.quantity, req.user.id],
+          connection,
+        );
+      }
     }
   });
-  res.json(normalized);
+  res.json(await inventoryProductionPlan());
 }));
 
 // Shifts
@@ -1610,9 +2296,11 @@ app.post('/api/orders/:id/save', requireAuth, requireActiveShift, route(async (r
       const menuIds = normalized.map((item) => item.menu_item_id);
       const menuRows = await rows(
         `SELECT mi.id, mi.name, mi.price, mi.meal_available, mi.meal_price,
+               (meal.menu_item_id IS NOT NULL) AS has_meal_config,
                 mi.prep_time_minutes, mi.is_available
            FROM menu_items mi
            JOIN categories c ON c.id = mi.category_id AND c.is_active = 1
+          LEFT JOIN menu_item_meals meal ON meal.menu_item_id = mi.id
           WHERE mi.is_active = 1 AND mi.id IN (${menuIds.map(() => '?').join(',')})`,
         menuIds,
         connection,
@@ -1626,6 +2314,9 @@ app.post('/api/orders/:id/save', requireAuth, requireActiveShift, route(async (r
         }
         if (item.is_meal && !menuItem.meal_available) {
           throw new HttpError(400, `${menuItem.name} cannot be made a meal.`);
+        }
+        if (item.is_meal && !menuItem.has_meal_config) {
+          throw new HttpError(409, `Configure the meal drink and fries for ${menuItem.name} before selling it as a meal.`);
         }
       }
       const minutes = Math.max(...normalized.map((item) => number(menuById.get(item.menu_item_id).prep_time_minutes)));
@@ -1919,6 +2610,17 @@ app.post('/api/orders/:id/serve', requireAuth, requireFeature('kitchen'), route(
         overdue_minutes: Math.floor((now - new Date(dateIso(round.estimated_ready_at)).getTime()) / 60_000),
       }))
       .filter((round) => round.overdue_minutes > 5);
+    const servedItems = await rows(
+      `SELECT oi.id, oi.menu_item_id, oi.quantity, oi.is_meal
+         FROM order_items oi
+         JOIN order_rounds r ON r.id = oi.round_id
+        WHERE r.order_id = ? AND r.status = 'preparing'
+          AND oi.voided_at IS NULL AND oi.served_at IS NULL
+        FOR UPDATE`,
+      [id],
+      connection,
+    );
+    for (const item of servedItems) await recordInventoryConsumption(item, connection);
     await rows(
       `UPDATE order_items
           JOIN order_rounds ON order_rounds.id = order_items.round_id
@@ -1945,6 +2647,7 @@ app.post('/api/orders/:id/serve', requireAuth, requireFeature('kitchen'), route(
     }, connection);
     if (overdue.length) await logActivity(id, req.user.id, 'kitchen_overdue', { rounds: overdue }, connection);
   });
+  await emitInventoryLowStock();
   emitOrderEvent('order:updated');
   res.json(await getOrder(id));
 }));
@@ -1956,7 +2659,7 @@ app.post('/api/orders/:id/items/:itemId/serve', requireAuth, requireFeature('kit
     const [order] = await rows('SELECT id FROM orders WHERE id = ? FOR UPDATE', [id], connection);
     if (!order) throw new HttpError(404, 'Order not found.');
     const [item] = await rows(
-      `SELECT oi.id, oi.item_name, oi.served_at, r.id AS round_id, r.round_no,
+      `SELECT oi.id, oi.menu_item_id, oi.quantity, oi.is_meal, oi.item_name, oi.served_at, r.id AS round_id, r.round_no,
               r.status AS round_status, r.estimated_ready_at
          FROM order_items oi
          JOIN order_rounds r ON r.id = oi.round_id
@@ -1970,6 +2673,7 @@ app.post('/api/orders/:id/items/:itemId/serve', requireAuth, requireFeature('kit
       throw new HttpError(409, 'This item is no longer being prepared.');
     }
 
+    await recordInventoryConsumption(item, connection);
     await rows(
       'UPDATE order_items SET served_at = UTC_TIMESTAMP() WHERE id = ?',
       [itemId],
@@ -2003,6 +2707,7 @@ app.post('/api/orders/:id/items/:itemId/serve', requireAuth, requireFeature('kit
       }, connection);
     }
   });
+  await emitInventoryLowStock();
   emitOrderEvent('order:updated');
   res.json(await getOrder(id));
 }));
@@ -2152,6 +2857,13 @@ io.use(async (socket, next) => {
 
 io.on('connection', (socket) => {
   socket.join(`user:${socket.data.user.id}`);
+  if (socket.data.user.role === 'admin' || socket.data.user.inventory_notifications) {
+    lowStockNotification()
+      .then((notification) => {
+        if (notification) socket.emit('inventory:low-stock', notification);
+      })
+      .catch((error) => console.error('Could not load inventory alerts for connected user:', error.message));
+  }
 });
 
 app.use((_req, _res, next) => next(new HttpError(404, 'Not found.')));
@@ -2175,6 +2887,13 @@ async function start() {
   await rows('SELECT config_key FROM app_config LIMIT 1');
   await rows('SELECT id FROM user_sessions LIMIT 0');
   await rows('SELECT id FROM inventory_purchases LIMIT 0');
+  await rows('SELECT id FROM inventory_items LIMIT 0');
+  await rows('SELECT id FROM vendors LIMIT 0');
+  await rows('SELECT default_vendor_id FROM inventory_items LIMIT 0');
+  await rows('SELECT vendor_id FROM inventory_purchases LIMIT 0');
+  await rows('SELECT inventory_item_id FROM inventory_recipes LIMIT 0');
+  await rows('SELECT inventory_item_id FROM inventory_consumptions LIMIT 0');
+  await rows('SELECT inventory_notifications FROM users LIMIT 0');
   await rows('SELECT menu_item_id FROM production_plan LIMIT 0');
   await rows('SELECT id FROM mst_shifts LIMIT 0');
   await rows('SELECT created_shift_id, checkout_shift_id FROM orders LIMIT 0');
